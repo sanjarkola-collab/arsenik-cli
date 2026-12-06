@@ -1,0 +1,13 @@
+# Local state, backups, caches, and runtime artifacts
+.agents/
+backups/
+opt_backups/
+data/
+Modules/
+Scripts/
+*.bak
+*.bak-*
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
