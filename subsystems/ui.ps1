@@ -1,0 +1,214 @@
+﻿# ==============================================================================
+#  ARSENIK CLI - MINIMALIST TRUECOLOR UI ENGINE (PS 5.1 & PS 7+ DUAL-CORE)
+#  Clean, borderless Tokyo Night / Arsenik Night typography & micro-widgets
+# ==============================================================================
+
+if ($global:ArsenikUiLoaded) { return }
+$global:ArsenikUiLoaded = $true
+
+$script:ArsenikEsc = [char]0x1b
+
+$global:ArsenikTheme = @{
+    Reset  = "$($script:ArsenikEsc)[0m"
+    Bold   = "$($script:ArsenikEsc)[1m"
+    Dim    = "$($script:ArsenikEsc)[2m"
+    Muted  = "$($script:ArsenikEsc)[38;2;86;95;137m"
+    Cyan   = "$($script:ArsenikEsc)[38;2;125;207;255m"
+    Blue   = "$($script:ArsenikEsc)[38;2;122;162;247m"
+    Purple = "$($script:ArsenikEsc)[38;2;187;154;247m"
+    Green  = "$($script:ArsenikEsc)[38;2;158;206;106m"
+    Amber  = "$($script:ArsenikEsc)[38;2;224;175;104m"
+    Orange = "$($script:ArsenikEsc)[38;2;255;158;100m"
+    Red    = "$($script:ArsenikEsc)[38;2;247;118;142m"
+    Text   = "$($script:ArsenikEsc)[38;2;192;202;245m"
+    White  = "$($script:ArsenikEsc)[38;2;230;235;255m"
+}
+
+$global:ArsenikGlyphs = @{
+    TL    = [char]0x256D
+    BL    = [char]0x2570
+    H     = [char]0x2500
+    V     = [char]0x2502
+    Dot   = [char]0x2022
+    Fill  = [char]0x2588
+    Empty = [char]0x2591
+    Arrow = [char]0x2192
+}
+
+function global:Get-ArsenikColor {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [string]$Name = 'Text'
+    )
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $global:ArsenikTheme['Text'] }
+    if ($global:ArsenikTheme.ContainsKey($Name)) { return $global:ArsenikTheme[$Name] }
+    return $global:ArsenikTheme['Text']
+}
+
+function global:Format-ArsenikTruncate {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Text,
+        [ValidateRange(4, 512)]
+        [int]$MaxLength = 30
+    )
+    if ($null -eq $Text) { return '' }
+    if ($Text.Length -le $MaxLength) { return $Text }
+    return ($Text.Substring(0, $MaxLength - 3) + '...')
+}
+
+function global:Write-ArsenikBanner {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Title,
+        [string]$Subtitle = '',
+        [string]$Accent = 'Blue',
+        [ValidateRange(40, 140)]
+        [int]$Width = 64
+    )
+    $t = $global:ArsenikTheme
+    $g = $global:ArsenikGlyphs
+    $cAcc = Get-ArsenikColor -Name $Accent
+    $maxConsoleWidth = 120
+    try {
+        if ($Host.UI -and $Host.UI.RawUI -and $Host.UI.RawUI.BufferSize.Width -gt 44) {
+            $maxConsoleWidth = $Host.UI.RawUI.BufferSize.Width - 4
+        }
+    } catch { $null = $_ }
+    $effectiveWidth = if ($PSBoundParameters.ContainsKey('Width')) { [math]::Min($Width, $maxConsoleWidth) } else { [math]::Min(64, $maxConsoleWidth) }
+    $rule = ([string]$g.H) * [math]::Max(40, $effectiveWidth)
+
+    Write-Host ''
+    Write-Host ("  {0}{1}{2}{3}" -f $cAcc, $t.Bold, $Title, $t.Reset)
+    if (-not [string]::IsNullOrWhiteSpace($Subtitle)) {
+        Write-Host ("  {0}{1}{2}" -f $t.Muted, $Subtitle, $t.Reset)
+    }
+    Write-Host ("  {0}{1}{2}" -f $t.Muted, $rule, $t.Reset)
+}
+
+function global:Write-ArsenikSection {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Title,
+        [string]$Accent = 'Blue'
+    )
+    $t = $global:ArsenikTheme
+    $cAcc = Get-ArsenikColor -Name $Accent
+    Write-Host ("`n  {0}{1}{2}{3}" -f $cAcc, $t.Bold, $Title, $t.Reset)
+}
+
+function global:Write-ArsenikSectionEnd {
+    [CmdletBinding()]
+    param()
+}
+
+function global:Write-ArsenikKV {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Key,
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Value = '',
+        [ValidateRange(6, 40)]
+        [int]$KeyWidth = 18,
+        [string]$ValueColor = 'Text',
+        [string]$Accent = 'Cyan'
+    )
+    $t = $global:ArsenikTheme
+    $cVal = Get-ArsenikColor -Name $ValueColor
+    $cKey = if ($PSBoundParameters.ContainsKey('Accent')) { Get-ArsenikColor -Name $Accent } else { $t.Muted }
+    $fmt = "  {0}{1,-$KeyWidth}{2}  {3}{4}{2}"
+    Write-Host ($fmt -f $cKey, $Key, $t.Reset, $cVal, $Value)
+}
+
+function global:Format-ArsenikBar {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [double]$Percent = 0,
+        [ValidateRange(4, 60)]
+        [int]$Width = 18,
+        [switch]$ShowPercent
+    )
+    $t = $global:ArsenikTheme
+    $g = $global:ArsenikGlyphs
+    $clamped = [math]::Max(0.0, [math]::Min(100.0, $Percent))
+    $filled = [int][math]::Round(($clamped / 100.0) * $Width)
+    if ($filled -gt $Width) { $filled = $Width }
+    $empty = $Width - $filled
+
+    $barColor = if ($clamped -lt 65.0) {
+        $t.Green
+    } elseif ($clamped -le 85.0) {
+        $t.Amber
+    } else {
+        $t.Red
+    }
+
+    $fillStr = if ($filled -gt 0) { ([string]$g.Fill) * $filled } else { '' }
+    $emptyStr = if ($empty -gt 0) { ([string]$g.Empty) * $empty } else { '' }
+    $bar = "{0}{1}{2}{3}{4}" -f $barColor, $fillStr, $t.Muted, $emptyStr, $t.Reset
+
+    if ($ShowPercent) {
+        return ("{0} {1}{2,3:N0}%{3}" -f $bar, $t.Text, $clamped, $t.Reset)
+    }
+    return $bar
+}
+
+function global:Format-ArsenikBadge {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Text,
+        [ValidateSet('OK', 'Warn', 'Err', 'Info', 'Skip', 'Sim')]
+        [string]$Level = 'Info'
+    )
+    $t = $global:ArsenikTheme
+    $color = switch ($Level) {
+        'OK'   { $t.Green }
+        'Warn' { $t.Amber }
+        'Err'  { $t.Red }
+        'Info' { $t.Cyan }
+        'Skip' { $t.Muted }
+        'Sim'  { $t.Purple }
+        default { $t.Text }
+    }
+    return ("{0}{1}[{2}]{3}" -f $color, $t.Bold, $Text, $t.Reset)
+}
+
+function global:Format-ArsenikSparkline {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()]
+        [double[]]$Values
+    )
+    if ($null -eq $Values -or @($Values).Count -eq 0) { return '' }
+    $blocks = @(
+        [char]0x2581, [char]0x2582, [char]0x2583, [char]0x2584,
+        [char]0x2585, [char]0x2586, [char]0x2587, [char]0x2588
+    )
+    $min = ($Values | Measure-Object -Minimum).Minimum
+    $max = ($Values | Measure-Object -Maximum).Maximum
+    $span = $max - $min
+    $sb = [System.Text.StringBuilder]::new($Values.Count)
+    foreach ($v in $Values) {
+        if ($span -le 0.0001) {
+            [void]$sb.Append($blocks[3])
+        } else {
+            $idx = [int][math]::Floor((($v - $min) / $span) * 7.0)
+            if ($idx -lt 0) { $idx = 0 }
+            if ($idx -gt 7) { $idx = 7 }
+            [void]$sb.Append($blocks[$idx])
+        }
+    }
+    return $sb.ToString()
+}

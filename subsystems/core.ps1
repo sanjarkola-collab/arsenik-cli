@@ -1,0 +1,697 @@
+﻿# ==============================================================================
+#  ARSENIK CLI - CORE & INFRASTRUCTURE SUBSYSTEM (Dual PS 5.1 & PS 7+ Compliant)
+#  Shared Helpers: Get-KaanProfileRoot, Test-KaanProfileElevated, Import-KaanProfileFunction
+#  Unix Tools: which, touch, grep, ll, la, venv, Format-KaanProfileSize
+#  Git Shortcuts: gs, ga, gcommit, gp, gl, gd, gb, gco, gundo
+# ==============================================================================
+
+# -- 0. Register Subsystem Load Status in Global Tracking Table
+if (-not (Test-Path 'Variable:global:ArsenikLoadedSubsystems') -or $null -eq $global:ArsenikLoadedSubsystems) {
+    $global:ArsenikLoadedSubsystems = @{}
+}
+$global:ArsenikLoadedSubsystems['core'] = [DateTime]::UtcNow
+
+# -- 1. Shell Folder Resolver (OneDrive & Local Profile Redirection Safe)
+function global:Get-KaanProfileShellFolder {
+    <#
+    .SYNOPSIS
+        Kullanici kabuk klasorlerini (OneDrive / Yerel) cozumler.
+    .DESCRIPTION
+        [Environment]::GetFolderPath yonlendirilmis (ornegin OneDrive\Masaustu veya OneDrive\Belgeler)
+        konumunu dondurur. Standart USERPROFILE bileseni OneDrive yonlendirmesini kacirabilir.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [ValidateSet('Desktop', 'MyDocuments')]
+        [string]$Name
+    )
+    try {
+        return [System.Environment]::GetFolderPath($Name)
+    } catch {
+        return $null
+    }
+}
+
+# -- 2. Profile Root Directory Resolver
+function global:Get-KaanProfileRoot {
+    <#
+    .SYNOPSIS
+        Arsenik profil kok dizinini cozumler ($PSScriptRoot ustu veya Documents\WindowsPowerShell).
+    .DESCRIPTION
+        Sirasayla onbellek, PSScriptRoot ust klasoru, $PROFILE klasoru ve standart
+        belgeler dizinlerini tarayarak Arsenik alt sistemlerini barindiran kok dizini bulur.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [switch]$KaanUtil
+    )
+
+    # If caller explicitly asks for KaanUtil project folder, delegate to KaanUtil resolver
+    if ($KaanUtil) {
+        return (Get-KaanUtilRoot)
+    }
+
+    # 1. Fast-Path: Cached Profile Root
+    if ($script:ArsenikProfileRoot -and (Test-Path -LiteralPath $script:ArsenikProfileRoot -PathType Container)) {
+        return $script:ArsenikProfileRoot
+    }
+
+    # 2. PSScriptRoot Parent Resolution (running inside subsystems\core.ps1)
+    if ($PSScriptRoot) {
+        $parent = Split-Path -Parent $PSScriptRoot
+        if (Test-Path -LiteralPath (Join-Path $parent 'subsystems') -PathType Container) {
+            $script:ArsenikProfileRoot = $parent
+            return $parent
+        }
+        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'subsystems') -PathType Container) {
+            $script:ArsenikProfileRoot = $PSScriptRoot
+            return $PSScriptRoot
+        }
+    }
+
+    # 3. $PROFILE Directory Resolution
+    if ($PROFILE) {
+        $profileDir = Split-Path -Parent $PROFILE
+        if (Test-Path -LiteralPath (Join-Path $profileDir 'subsystems') -PathType Container) {
+            $script:ArsenikProfileRoot = $profileDir
+            return $profileDir
+        }
+    }
+
+    # 4. Standard Documents Directory Candidates
+    $docCandidates = @(
+        (Join-Path $HOME 'Documents\WindowsPowerShell'),
+        (Join-Path $HOME 'Documents\PowerShell'),
+        (Join-Path (Get-KaanProfileShellFolder -Name 'MyDocuments') 'WindowsPowerShell'),
+        (Join-Path (Get-KaanProfileShellFolder -Name 'MyDocuments') 'PowerShell')
+    )
+    foreach ($cand in $docCandidates) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath (Join-Path $cand 'subsystems') -PathType Container)) {
+            $script:ArsenikProfileRoot = $cand
+            return $cand
+        }
+    }
+
+    # 5. Fallback Default
+    $defaultPath = Join-Path $HOME 'Documents\WindowsPowerShell'
+    $script:ArsenikProfileRoot = $defaultPath
+    return $defaultPath
+}
+
+# Helper: External KaanUtil Workspace Resolver (for backward compatibility & tools)
+function global:Get-KaanUtilRoot {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+
+    # Fast-path cache
+    if ($global:KaanUtilCachedRoot -and (Test-Path -LiteralPath $global:KaanUtilCachedRoot -PathType Container)) {
+        return $global:KaanUtilCachedRoot
+    }
+
+    $candidateDirs = @()
+    if ($env:KAANUTIL_HOME) { $candidateDirs += $env:KAANUTIL_HOME }
+    $candidateDirs += @(
+        (Join-Path $env:USERPROFILE 'Desktop\KaanUtil'),
+        (Join-Path $env:USERPROFILE 'Desktop\kaanutil'),
+        (Join-Path $env:USERPROFILE 'Downloads\KaanUtil\KaanUtil'),
+        (Join-Path $env:USERPROFILE 'Downloads\KaanUtil'),
+        (Join-Path $env:USERPROFILE 'Desktop\Kaan Proje\kaanutil'),
+        (Join-Path $env:LOCALAPPDATA 'KaanUtil')
+    )
+    $shellDesktop = Get-KaanProfileShellFolder -Name 'Desktop'
+    $shellDocuments = Get-KaanProfileShellFolder -Name 'MyDocuments'
+    if (-not [string]::IsNullOrWhiteSpace($shellDesktop)) {
+        $candidateDirs += @(
+            (Join-Path $shellDesktop 'KaanUtil'),
+            (Join-Path $shellDesktop 'kaanutil'),
+            (Join-Path $shellDesktop 'Kaan Proje\kaanutil')
+        )
+    }
+    if (-not [string]::IsNullOrWhiteSpace($shellDocuments)) {
+        $candidateDirs += (Join-Path $shellDocuments 'KaanUtil')
+    }
+    $profRoot = Get-KaanProfileRoot
+    if ($profRoot) { $candidateDirs += $profRoot }
+
+    foreach ($cand in $candidateDirs) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath (Join-Path $cand 'functions') -PathType Container)) {
+            $resolved = (Resolve-Path -LiteralPath $cand).Path
+            $global:KaanUtilCachedRoot = $resolved
+            return $resolved
+        }
+    }
+    foreach ($cand in $candidateDirs) {
+        if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath (Join-Path $cand 'Start-KaanUtil.ps1') -PathType Leaf)) {
+            $resolved = (Resolve-Path -LiteralPath $cand).Path
+            $global:KaanUtilCachedRoot = $resolved
+            return $resolved
+        }
+    }
+    return $null
+}
+
+# -- 3. Administrator Privilege Verification
+function global:Test-KaanProfileElevated {
+    <#
+    .SYNOPSIS
+        Mevcut PowerShell surecinin Yonetici (Administrator) yetkisine sahip olup olmadigini dogrular.
+    .DESCRIPTION
+        WindowsIdentity ve WindowsPrincipal nesnelerini kullanarak Administrator rolunu denetler.
+        Guvenli bellek yonetimi icin WindowsIdentity nesnesi try/finally icinde Dispose() edilir.
+        -Command parametresi verildiginde ve yetki yoksa kullaniciya yonlendirici uyari basar.
+        -DryRun parametresi varsa degisiklik yapilmayacagi icin $true dondurur.
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Position = 0)]
+        [string]$Command,
+
+        [Parameter(Position = 1)]
+        [object[]]$Arguments,
+
+        [switch]$Quiet
+    )
+
+    # 1. -DryRun check: if passed in Arguments, allow non-elevated execution as preview
+    if ($Arguments -and @($Arguments | Where-Object { [string]::Equals([string]$_, '-DryRun', [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) {
+        return $true
+    }
+
+    # 2. Native WindowsIdentity Administrator check with clean resource disposal
+    $isAdmin = $false
+    $identity = $null
+    try {
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
+        $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {
+        try {
+            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch {
+            $isAdmin = $false
+        }
+    } finally {
+        if ($null -ne $identity) {
+            $identity.Dispose()
+        }
+    }
+
+    if ($isAdmin) {
+        return $true
+    }
+
+    # 3. Inform user if Command was specified and not silenced
+    if (-not [string]::IsNullOrWhiteSpace($Command) -and -not $Quiet) {
+        Write-Host ("  [!] '$Command' yonetici kabugu ister; hicbir sey degistirilmedi. -DryRun ile onizleyebilirsiniz.") -ForegroundColor Yellow
+        $argStr = if ($Arguments) { $Arguments -join ' ' } else { '' }
+        Write-Host ("      Yonetici penceresinde calistirmak icin: yukselt $Command $argStr").TrimEnd() -ForegroundColor DarkGray
+        if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+            Write-ArsenikTrace 'Elevation' "$Command yonetici yetkisi olmadan cagrildi; calistirilmadi."
+        }
+    }
+
+    return $false
+}
+
+# -- 4. Dynamic Subsystem & Function Loader (Unified Subsystem & KaanUtil Bridge)
+function global:Import-KaanProfileFunction {
+    <#
+    .SYNOPSIS
+        Dinamik alt sistem ve fonksiyon yukleyici (Arsenik Subsystem & KaanUtil Bridge).
+    .DESCRIPTION
+        Iki modu destekler:
+        1. Alt Sistem Modu: -Subsystem <ad> [-Function <ad>]
+           $global:ArsenikLoadedSubsystems tablosunu kontrol eder. Alt sistem henuz yuklenmemisse
+           subsystems\<ad>.ps1 dosyasini dot-source ile yukler ve yukleme zamanini kaydeder.
+        2. Fonksiyon / Isim Modu: -Name <ad>
+           Oturumdaki mevcut fonksiyonlari, Arsenik alt sistem komutlarini veya KaanUtil
+           functions/ dizinindeki dosyalari dinamik olarak yukler.
+    #>
+    [CmdletBinding(DefaultParameterSetName = 'ByName')]
+    [OutputType([bool])]
+    param(
+        [Parameter(ParameterSetName = 'ByName', Position = 0, Mandatory = $true)]
+        [Alias('Command')]
+        [string]$Name,
+
+        [Parameter(ParameterSetName = 'BySubsystem', Mandatory = $true)]
+        [string]$Subsystem,
+
+        [Parameter(ParameterSetName = 'BySubsystem', Mandatory = $false)]
+        [string]$Function
+    )
+
+    # Ensure ArsenikLoadedSubsystems hashtable exists
+    if (-not (Test-Path 'Variable:global:ArsenikLoadedSubsystems') -or $null -eq $global:ArsenikLoadedSubsystems) {
+        $global:ArsenikLoadedSubsystems = @{}
+    }
+
+    # -- MODE 1: Explicit Subsystem Loading (-Subsystem [ -Function ])
+    if ($PSCmdlet.ParameterSetName -eq 'BySubsystem' -or (-not [string]::IsNullOrWhiteSpace($Subsystem))) {
+        $subKey = $Subsystem.Trim().ToLowerInvariant()
+        if (-not $global:ArsenikLoadedSubsystems.ContainsKey($subKey)) {
+            $root = Get-KaanProfileRoot
+            $subsystemsDir = Join-Path $root 'subsystems'
+            $subPath = Join-Path $subsystemsDir ($subKey + '.ps1')
+            if (-not (Test-Path -LiteralPath $subPath -PathType Leaf)) {
+                if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+                    Write-ArsenikTrace 'Subsystem' "Alt sistem dosyasi bulunamadi: $subPath"
+                }
+                Write-Host "  [HATA] Arsenik alt sistemi bulunamadi: $subPath" -ForegroundColor Red
+                return $false
+            }
+            try {
+                . $subPath
+                $global:ArsenikLoadedSubsystems[$subKey] = [DateTime]::UtcNow
+                if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+                    Write-ArsenikTrace 'Subsystem' "Alt sistem basariyla yuklendi: $subKey"
+                }
+            } catch {
+                if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+                    Write-ArsenikTrace 'Subsystem' "Alt sistem yuklenirken hata: $($_.Exception.Message)"
+                }
+                Write-Host "  [HATA] Alt sistem '$subKey' yuklenirken hata olustu: $($_.Exception.Message)" -ForegroundColor Red
+                return $false
+            }
+        }
+
+        # If a specific function was requested, verify its existence
+        if (-not [string]::IsNullOrWhiteSpace($Function)) {
+            return [bool](Get-Command -Name $Function -CommandType Function -ErrorAction SilentlyContinue)
+        }
+        return $true
+    }
+
+    # -- MODE 2: Function Resolution by Name (-Name <string>)
+    # 1. Fast-Path: Function already active in session
+    if (Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue) {
+        return $true
+    }
+
+    # 2. Check if $Name matches a known Arsenik subsystem
+    $knownSubsystems = @('core', 'system', 'network', 'tools', 'help', 'ui')
+    $nameLower = $Name.Trim().ToLowerInvariant()
+    if ($knownSubsystems -contains $nameLower) {
+        return (Import-KaanProfileFunction -Subsystem $nameLower)
+    }
+
+    # 3. Known Subsystem Command Mapping Table
+    $subsystemMap = @{
+        'which'='core'; 'touch'='core'; 'grep'='core'; 'll'='core'; 'la'='core'; 'venv'='core';
+        'arsenik-doktor'='core'; 'profil-saglik'='core'; 'Format-KaanProfileSize'='core';
+        'gs'='core'; 'ga'='core'; 'gcommit'='core'; 'gp'='core'; 'gl'='core'; 'gd'='core'; 'gb'='core'; 'gco'='core'; 'gundo'='core';
+        'Get-KaanProfileRoot'='core'; 'Get-KaanUtilRoot'='core'; 'Test-KaanProfileElevated'='core'; 'Import-KaanProfileFunction'='core'; 'Get-KaanProfileShellFolder'='core';
+        'durum'='system'; 'uptime'='system'; 'admin'='system'; 'sudo'='system'; 'su'='system'; 'yukselt'='system';
+        'guncelle'='system'; 'güncelle'='system'; '-guncelle'='system'; 'guncelle-tam'='system'; 'güncelle-tam'='system'; 'guncelle-sistem'='system'; 'güncelle-sistem'='system';
+        'cliguncelle'='system'; 'cli-guncelle'='system'; 'cligüncelle'='system';
+        'donanim-guncelle'='system'; 'donanım-güncelle'='system'; 'driverguncelle'='system'; 'driver-liste'='system';
+        'otokapat'='system'; 'iptalkapat'='system'; 'temizle'='system'; 'wau'='system';
+        'bufferbloat'='network'; 'hiz-capraz'='network'; 'hizcapraz'='network'; '-hiz-capraz'='network'; 'speedtest'='network'; 'librespeed'='network'; 'pingzero'='network';
+        'fast'='network'; 'dnstest'='network'; 'dns-test'='network'; 'dnsleak'='network'; 'dns'='network'; 'dnsleaktest'='network'; 'flushdns'='network'; 'dns-temizle'='network';
+        'ports'='network'; 'portlar'='network'; 'acik-portlar'='network'; 'suphe'='network'; 'killport'='network'; 'findport'='network';
+        'myip'='network'; 'benim-ip'='network'; 'ytd'='network'; 'ytmp3'='network';
+        'waveform'='network'; 'waveform-cli'='network'; 'waveform-test'='network';
+        'dpi'='network'; 'dpi-durum'='network'; 'sansur-tara'='network'; 'dpi-tara'='network'; 'dpi-baslat'='network'; 'dpi-durdur'='network';
+        'freellm'='tools'; 'ai'='tools';
+        'yardim'='help'
+    }
+
+    if ($subsystemMap.ContainsKey($nameLower)) {
+        $targetSub = $subsystemMap[$nameLower]
+        $null = Import-KaanProfileFunction -Subsystem $targetSub
+        if (Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue) {
+            return $true
+        }
+    }
+
+    # 4. Fallback: External KaanUtil functions/ Directory AST Loader
+    $functionsDir = $null
+    $kRoot = Get-KaanUtilRoot
+    if ($kRoot) {
+        $candFDir = Join-Path $kRoot 'functions'
+        if (Test-Path -LiteralPath $candFDir -PathType Container) {
+            $functionsDir = $candFDir
+        }
+    }
+
+    if (-not $functionsDir) {
+        if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+            Write-ArsenikTrace 'KaanCommand' "$Name icin KaanUtil functions klasoru bulunamadi."
+        }
+        Write-Host "  [HATA] $Name icin KaanUtil kaynak klasoru (functions\) bulunamadi. KAANUTIL_HOME degiskenini ayarlayin." -ForegroundColor Red
+        return $false
+    }
+
+    # Build or retrieve cached AST dictionary of functions
+    $buildIndex = {
+        $map = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $files = @(Get-ChildItem -LiteralPath $functionsDir -Recurse -Filter '*.ps1' -File -ErrorAction SilentlyContinue)
+        foreach ($f in $files) { $map[$f.BaseName] = $f.FullName }
+        $definition = [regex]::new('(?m)^[ \t]*function[ \t]+(?:global:|script:)?([A-Za-z][\w-]*)', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+        foreach ($f in $files) {
+            foreach ($match in $definition.Matches([System.IO.File]::ReadAllText($f.FullName))) {
+                $fnName = $match.Groups[1].Value
+                if (-not $map.ContainsKey($fnName)) { $map[$fnName] = $f.FullName }
+            }
+        }
+        $global:KaanProfileFunctionIndex = [pscustomobject]@{ Root = $functionsDir; Map = $map }
+    }
+
+    $cache = $global:KaanProfileFunctionIndex
+    if ($null -eq $cache -or -not [string]::Equals([string]$cache.Root, $functionsDir, [StringComparison]::OrdinalIgnoreCase) -or -not $cache.Map.ContainsKey($Name)) {
+        & $buildIndex
+    }
+    $index = $global:KaanProfileFunctionIndex.Map
+    if (-not $index.ContainsKey($Name)) {
+        Write-Host "  [HATA] $Name bu KaanUtil klasorunde yok: $functionsDir" -ForegroundColor Red
+        return $false
+    }
+
+    try {
+        $sources = [System.Collections.Generic.List[string]]::new()
+        $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $queue = [System.Collections.Generic.Queue[string]]::new()
+        $queue.Enqueue($index[$Name])
+        while ($queue.Count -gt 0) {
+            $path = $queue.Dequeue()
+            if (-not $seen.Add($path)) { continue }
+            $text = [System.IO.File]::ReadAllText($path)
+            $tokens = $null
+            $parseErrors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$parseErrors)
+            if ($parseErrors -and $parseErrors.Count -gt 0) { throw "$path ayristirilamadi: $($parseErrors[0].Message)" }
+            $sources.Add($text)
+            foreach ($cmdAst in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+                $cmdName = $cmdAst.GetCommandName()
+                if ($cmdName -and $index.ContainsKey($cmdName)) { $queue.Enqueue($index[$cmdName]) }
+            }
+            foreach ($strAst in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+                $strVal = $strAst.Value
+                if ($strVal -and $index.ContainsKey($strVal)) { $queue.Enqueue($index[$strVal]) }
+            }
+        }
+
+        $module = New-Module -Name "KaanUtil.$Name" -ArgumentList @($sources.ToArray(), $Name) -ScriptBlock {
+            param([string[]]$Sources, [string]$Export)
+            foreach ($src in $Sources) { . ([scriptblock]::Create($src)) }
+            Export-ModuleMember -Function $Export
+        }
+        Import-Module -ModuleInfo $module -Global -Force
+    } catch {
+        if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+            Write-ArsenikTrace 'KaanCommand' "$Name yuklenemedi: $($_.Exception.Message)"
+        }
+        Write-Host "  [HATA] $Name yuklenemedi: $($_.Exception.Message)" -ForegroundColor Red
+        return $false
+    }
+    return [bool](Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue)
+}
+
+# -- 5. Size Formatting Utility
+function global:Format-KaanProfileSize {
+    <#
+    .SYNOPSIS
+        Bayt degerlerini B, K, M, G formatinda okunabilir metne donusturur.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Position = 0, ValueFromPipeline = $true)]
+        [long]$Bytes
+    )
+    process {
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        if ($Bytes -ge 1TB) { return (($Bytes / 1TB).ToString('0.0', $inv) + 'T') }
+        if ($Bytes -ge 1GB) { return (($Bytes / 1GB).ToString('0.0', $inv) + 'G') }
+        if ($Bytes -ge 1MB) { return (($Bytes / 1MB).ToString('0.0', $inv) + 'M') }
+        if ($Bytes -ge 1KB) { return (($Bytes / 1KB).ToString('0.0', $inv) + 'K') }
+        return "${Bytes}B"
+    }
+}
+
+# -- 6. Unix-Style CLI Utilities
+function global:which {
+    <#
+    .SYNOPSIS
+        Bir komutun nereden calistigini gosterir (Linux which). -a: tum eslesmeler, oncelik sirasiyla.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true, ValueFromRemainingArguments = $true)]
+        [ArgumentCompleter({
+            param($commandName, $parameterName, $wordToComplete)
+            $null = $commandName, $parameterName
+            $savedCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
+            try {
+                [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
+                Get-Command -Name ([WildcardPattern]::Escape($wordToComplete) + '*') -ErrorAction Ignore | ForEach-Object { $_.Name } |
+                    Where-Object { $_ -notmatch '[\*\?\[\]]' } | Sort-Object -Unique | Select-Object -First 100
+            } finally {
+                [System.Threading.Thread]::CurrentThread.CurrentCulture = $savedCulture
+            }
+        })]
+        [object[]]$Name,
+        [Alias('a')][switch]$All
+    )
+    process {
+        foreach ($commandName in @($Name | ForEach-Object { $_ } | ForEach-Object { [string]$_ })) {
+            $found = @(Get-Command -Name $commandName -All:$All -ErrorAction SilentlyContinue)
+            if (-not $All) { $found = @($found | Select-Object -First 1) }
+            if ($found.Count -eq 0) {
+                Write-Warning "'$commandName' bulunamadi."
+                continue
+            }
+            foreach ($command in $found) {
+                $location = switch ([string]$command.CommandType) {
+                    'Application'    { $command.Source }
+                    'ExternalScript' { $command.Source }
+                    'Alias'          { "-> $($command.Definition)" }
+                    default          { if ($command.Source) { $command.Source } else { '(profil / oturum)' } }
+                }
+                [pscustomobject]@{ Ad = $command.Name; Tur = [string]$command.CommandType; Konum = $location }
+            }
+        }
+    }
+}
+
+function global:touch {
+    <#
+    .SYNOPSIS
+        Dosya yoksa bos olarak olusturur; varsa (dosya ya da dizin) degistirilme zamanini simdi yapar.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false, Position = 0, ValueFromPipeline = $true, ValueFromRemainingArguments = $true)]
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$Path
+    )
+    process {
+        if ($null -eq $Path -or @($Path).Count -eq 0) { return }
+        foreach ($item in @($Path | Where-Object { $null -ne $_ -and [string]$_ -ne '' } | ForEach-Object { if ($_ -is [System.IO.FileSystemInfo]) { $_.FullName } else { [string]$_ } })) {
+            $provider = $null
+            $drive = $null
+            $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($item, [ref]$provider, [ref]$drive)
+            if ($provider.Name -ne 'FileSystem') {
+                Write-Warning "touch '$item': yalniz dosya sisteminde calisir (bulunulan konum: $($provider.Name))."
+                continue
+            }
+            try {
+                if ([System.IO.Directory]::Exists($fullPath)) {
+                    [System.IO.Directory]::SetLastWriteTime($fullPath, [DateTime]::Now)
+                } elseif ([System.IO.File]::Exists($fullPath)) {
+                    [System.IO.File]::SetLastWriteTime($fullPath, [DateTime]::Now)
+                } else {
+                    [System.IO.File]::Create($fullPath).Dispose()
+                }
+            } catch {
+                Write-Warning "touch '$item': $($_.Exception.Message)"
+            }
+        }
+    }
+}
+
+function global:grep {
+    <#
+    .SYNOPSIS
+        Metin arar (Linux grep): dosyalarda veya boru hattindan gelen ciktida.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)][string]$Pattern,
+        [Parameter(Position = 1, ValueFromRemainingArguments = $true)][object[]]$Path,
+        [Alias('i')][switch]$IgnoreCase,
+        [Alias('v')][switch]$Invert,
+        [Alias('r')][switch]$Recurse,
+        [Alias('F')][switch]$Fixed,
+        [Parameter(ValueFromPipeline = $true)][psobject]$InputObject
+    )
+    begin {
+        $search = @{ Pattern = $Pattern; CaseSensitive = -not $IgnoreCase; NotMatch = [bool]$Invert; SimpleMatch = [bool]$Fixed }
+        $objects = [System.Collections.Generic.List[object]]::new()
+        $textPipe = $null
+        $sawText = $false
+        $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    }
+    process {
+        if ($null -eq $InputObject -or @($Path | Where-Object { $_ }).Count -gt 0) { return }
+        if ($InputObject -is [string]) {
+            $sawText = $true
+            $previousCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
+            if ($IgnoreCase) { [System.Threading.Thread]::CurrentThread.CurrentCulture = $invariant }
+            try {
+                if ($null -eq $textPipe) {
+                    $textPipe = { Select-String @search }.GetSteppablePipeline([System.Management.Automation.CommandOrigin]::Internal)
+                    $textPipe.Begin($PSCmdlet)
+                }
+                $textPipe.Process($InputObject)
+            } finally {
+                [System.Threading.Thread]::CurrentThread.CurrentCulture = $previousCulture
+            }
+        } else {
+            $objects.Add($InputObject)
+        }
+    }
+    end {
+        $Path = @($Path | ForEach-Object { $_ } | ForEach-Object { [string]$_ } | Where-Object { $_ })
+        if ($Path.Count -eq 0 -and $objects.Count -eq 0 -and -not $sawText) {
+            Write-Warning "Kullanim: grep <desen> <dosya...>  veya  <komut> | grep <desen>"
+            return
+        }
+        $previousCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
+        if ($IgnoreCase) { [System.Threading.Thread]::CurrentThread.CurrentCulture = $invariant }
+        try {
+            if ($null -ne $textPipe) { $textPipe.End() }
+            if ($Path.Count -gt 0) {
+                if ($Recurse) {
+                    Get-ChildItem -Path $Path -Recurse -File -ErrorAction SilentlyContinue | Select-String @search
+                } else {
+                    Select-String -Path $Path @search
+                }
+            } elseif ($objects.Count -gt 0) {
+                $objects | Out-String -Stream | Select-String @search
+            }
+        } finally {
+            [System.Threading.Thread]::CurrentThread.CurrentCulture = $previousCulture
+        }
+    }
+}
+
+# ll / la are defined in root Microsoft.PowerShell_profile.ps1 (eza-powered with fallback).
+# Do not redefine them here so loading core.ps1 never shadows eza.
+
+function global:arsenik-doktor {
+    <#
+    .SYNOPSIS
+        Arsenik CLI profil saglik, yuklu alt sistem ve arac envanteri panosu.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
+    if ((-not $global:ArsenikUiLoaded) -and (Test-Path -LiteralPath $uiPath)) { . $uiPath }
+
+    $t = $global:ArsenikTheme
+    $isAdmin = Test-KaanProfileElevated -Quiet
+    $loadedMods = if ($global:ArsenikLoadedSubsystems -and $global:ArsenikLoadedSubsystems.Count -gt 0) {
+        ($global:ArsenikLoadedSubsystems.Keys | Sort-Object) -join ', '
+    } else {
+        '(henuz yok)'
+    }
+    $traceCount = if ($global:ArsenikProfileTrace) { $global:ArsenikProfileTrace.Count } else { 0 }
+    $cp = [Console]::OutputEncoding.CodePage
+
+    Write-ArsenikBanner -Title 'ARSENIK DOKTOR | Profil Saglik & Arac Envanteri' -Subtitle ("PowerShell {0} ({1}) | PID: {2}" -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition, $PID) -Accent 'Cyan'
+
+    Write-ArsenikSection -Title 'OTURUM & PROFIL' -Accent 'Blue'
+    Write-ArsenikKV -Key 'Yetki'            -Value $(if ($isAdmin) { 'Yonetici [ADMIN]' } else { 'Standart Kullanici' }) -ValueColor $(if ($isAdmin) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Konsol Kodlama'   -Value ("CodePage {0} ({1})" -f $cp, [Console]::OutputEncoding.EncodingName) -ValueColor $(if ($cp -eq 65001) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Yuklu AltSistem'  -Value $loadedMods -ValueColor 'Cyan'
+    Write-ArsenikKV -Key 'Trace Gunlugu'    -Value ("{0} kayit (incele: kaantrace)" -f $traceCount) -ValueColor $(if ($traceCount -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikSectionEnd
+
+    $tools = @(
+        @{ Name = 'pwsh';       Cmd = 'pwsh.exe';           Args = @('--version') },
+        @{ Name = 'winget';     Cmd = 'winget.exe';         Args = @('--version') },
+        @{ Name = 'git';        Cmd = 'git.exe';            Args = @('--version') },
+        @{ Name = 'eza';        Cmd = 'eza.exe';            Args = @('--version') },
+        @{ Name = 'bat';        Cmd = 'bat.exe';            Args = @('--version') },
+        @{ Name = 'fzf';        Cmd = 'fzf.exe';            Args = @('--version') },
+        @{ Name = 'zoxide';     Cmd = 'zoxide.exe';         Args = @('--version') },
+        @{ Name = 'rg';         Cmd = 'rg.exe';             Args = @('--version') },
+        @{ Name = 'fd';         Cmd = 'fd.exe';             Args = @('--version') },
+        @{ Name = 'gh';         Cmd = 'gh.exe';             Args = @('--version') },
+        @{ Name = 'speedtest';  Cmd = 'speedtest.exe';      Args = @('--version') },
+        @{ Name = 'librespeed'; Cmd = 'librespeed-cli.exe'; Args = @('--version') },
+        @{ Name = 'iperf3';     Cmd = 'iperf3.exe';         Args = @('--version') },
+        @{ Name = 'node';       Cmd = 'node.exe';           Args = @('--version') },
+        @{ Name = 'python';     Cmd = 'python.exe';         Args = @('--version') },
+        @{ Name = 'uv';         Cmd = 'uv.exe';             Args = @('--version') },
+        @{ Name = 'cargo';      Cmd = 'cargo.exe';          Args = @('--version') },
+        @{ Name = 'yt-dlp';     Cmd = 'yt-dlp.exe';         Args = @('--version') },
+        @{ Name = 'ffmpeg';     Cmd = 'ffmpeg.exe';         Args = @('-version') }
+    )
+
+    Write-ArsenikSection -Title 'CLI ARAC ENVANTERI' -Accent 'Purple'
+    foreach ($tool in $tools) {
+        $found = Get-Command -Name $tool.Cmd -ErrorAction Ignore | Select-Object -First 1
+        if ($found) {
+            $ver = ''
+            try {
+                $raw = (& $found.Source @($tool.Args) 2>$null | Select-Object -First 1)
+                if ($raw) { $ver = ([string]$raw).Trim() }
+            } catch { }
+            $badge = Format-ArsenikBadge -Text 'OK' -Level 'OK'
+            $verShort = Format-ArsenikTruncate -Text $ver -MaxLength 44
+            Write-Host ("  {0} {1,-12}{2} {3}{4}{2}" -f $badge, $tool.Name, $t.Reset, $t.Text, $verShort)
+        } else {
+            $badge = Format-ArsenikBadge -Text 'YOK' -Level 'Skip'
+            Write-Host ("  {0} {1,-12}{2} {3}PATH icinde bulunamadi{2}" -f $badge, $tool.Name, $t.Reset, $t.Muted)
+        }
+    }
+    Write-ArsenikSectionEnd
+    Write-Host ''
+}
+
+function global:venv {
+    <#
+    .SYNOPSIS
+        Bulunulan dizindeki Python sanal ortamini (.venv, venv, env) otomatik aktiflestirir.
+    #>
+    [CmdletBinding()]
+    param()
+    $candidates = @('.\.venv\Scripts\Activate.ps1', '.\venv\Scripts\Activate.ps1', '.\env\Scripts\Activate.ps1')
+    foreach ($p in $candidates) {
+        if (Test-Path -LiteralPath $p) {
+            Write-Host "  [OK] Aktif: $p" -ForegroundColor Green
+            . $p
+            return
+        }
+    }
+    Write-Host "  [!] .venv klasoru bulunamadi." -ForegroundColor Yellow
+}
+
+# -- 7. Git Fast Shortcuts (Invariant Arguments Preservation)
+function global:gs { git status -sb @args }
+function global:ga { if ($args.Count -gt 0) { git add @args } else { git add -A } }
+function global:gcommit { if ($args.Count -gt 0) { git commit -m ($args -join ' ') } else { git commit -m "update" } }
+function global:gp { git push @args }
+function global:gl { git log --oneline -n 10 @args }
+function global:gd { git diff @args }
+function global:gb { if ($args.Count -gt 0) { git branch @args } else { git branch -a } }
+function global:gco { if ($args.Count -gt 0) { git checkout @args } else { git checkout main } }
+function global:gundo {
+    $global:LASTEXITCODE = 0
+    git reset --soft HEAD~1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  [OK] Son commit geri alindi (degisiklikler staged korundu)." -ForegroundColor Green
+    } else {
+        Write-Host "  [!] Son commit geri alinamadi (git deposu veya onceki commit yok)." -ForegroundColor Yellow
+    }
+}
