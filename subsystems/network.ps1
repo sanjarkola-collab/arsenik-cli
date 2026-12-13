@@ -3024,7 +3024,7 @@ function global:dnstest {
 function global:dns-test { dnstest @args }
 
 # DNS SIZINTI VE COZUMLEYICI DENETIMI (dnsleak / dnsleaktest)
-function global:dnsleaktest {
+function global:dnsleak {
     <#
     .SYNOPSIS
         DNS recursor sızıntılarını, NextDNS DoH şifreleme durumunu ve aktif çözümleyicileri test eder.
@@ -3219,9 +3219,9 @@ function global:dnsleaktest {
     Write-Host ""
 }
 
-function global:dnsleak { dnsleaktest @args }
+function global:dnsleaktest { dnsleak @args }
 
-function global:dns     { dnsleaktest @args }
+function global:dns         { dnsleak @args }
 
 function global:pingzero {
     <#
@@ -3237,7 +3237,7 @@ function global:pingzero {
     Write-ArsenikBanner -Title 'PINGZERO | Rekabetci Oyun & DNS Gecikme Testi' -Accent 'Amber'
     $res = Invoke-ArsenikPingZeroEngine -Count $Count
     if ($res.Status -eq 'Success') {
-        $p95Note = if ($null -ne $res.BestP95Ms) { ", P95 $($res.BestP95Ms) ms" } else { '' }
+        $p95Note = if ($null -ne $res.BestP95Ms) { (", P95 {0} ms" -f $res.BestP95Ms) } else { '' }
         Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $res.BestHub, $res.BestAvgMs, $p95Note, $res.JitterMs) -ValueColor 'Green'
         Write-ArsenikKV -Key 'E-Spor Durumu' -Value $res.GamingGrade -ValueColor 'Cyan'
     } else {
@@ -3246,7 +3246,7 @@ function global:pingzero {
     Write-Host ''
 }
 
-function global:portlar {
+function global:ports {
     <#
     .SYNOPSIS
         Acik dinleme portlarini ve surecleri listeler. Opsiyonel -Filter ile port/surec filtreler.
@@ -3286,11 +3286,11 @@ function global:portlar {
     Write-Host ''
 }
 
-function global:suphe        { portlar @args }
+function global:portlar      { ports @args }
 
-function global:ports        { portlar @args }
+function global:suphe        { ports @args }
 
-function global:acik-portlar { portlar @args }
+function global:acik-portlar { ports @args }
 
 # Port ve Ag Araclar (findport / killport / flushdns / myip)
 function global:killport {

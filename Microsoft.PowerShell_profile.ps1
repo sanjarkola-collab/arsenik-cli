@@ -24,7 +24,21 @@ function global:kaantrace {
         Write-Host '  Profil izi bos - kaydedilmis hata yok.' -ForegroundColor Green
         return
     }
-    $global:ArsenikProfileTrace | ForEach-Object { Write-Host ('  ' + $_) -ForegroundColor DarkYellow }
+    $errRegex = '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b'
+    $errCount = 0
+    $infoCount = 0
+    foreach ($entry in $global:ArsenikProfileTrace) {
+        if ($entry -match $errRegex) { $errCount++ } else { $infoCount++ }
+    }
+    if ($errCount -eq 0) {
+        Write-Host ("  [OK] Hata yok ({0} bilgi kaydi):" -f $infoCount) -ForegroundColor Green
+    } else {
+        Write-Host ("  [!] {0} hata, {1} bilgi kaydi:" -f $errCount, $infoCount) -ForegroundColor Yellow
+    }
+    foreach ($entry in $global:ArsenikProfileTrace) {
+        $col = if ($entry -match $errRegex) { 'Red' } else { 'DarkGray' }
+        Write-Host ('  ' + $entry) -ForegroundColor $col
+    }
 }
 
 # -- 3. Environment & Console UTF-8 Encoding
@@ -205,7 +219,11 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                 } catch { }
             }
 
-            # Deferred HKCU User Env Sync (avoids synchronous Microsoft.Win32.Registry JIT on boot)
+            # Deferred HKCU User Env + PATH Sync (avoids synchronous Microsoft.Win32.Registry JIT on boot)
+            if (-not (Test-Path 'Function:\Sync-ArsenikUserEnv')) {
+                $envSyncPath = Join-Path $global:ArsenikProfileRoot 'profile.ps1'
+                if ([System.IO.File]::Exists($envSyncPath)) { . $envSyncPath }
+            }
             if (Test-Path 'Function:\Sync-ArsenikUserEnv') { Sync-ArsenikUserEnv }
 
             # Deferred ServicePointManager Tuning (avoids synchronous System.Net JIT on startup)
@@ -856,6 +874,7 @@ function global:reload-profile {
     $global:ArsenikIsAdmin = $null
     $script:ArsenikEzaChecked = $false
     $script:ArsenikBatChecked = $false
+    $script:ArsenikFdChecked = $false
     if ($global:ArsenikLoadedSubsystems) { $global:ArsenikLoadedSubsystems.Clear() }
 
     $profDir = Split-Path -Parent $PROFILE

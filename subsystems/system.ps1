@@ -637,6 +637,14 @@ function global:guncelle {
                 })
             }
         }
+
+        if ($successCount -gt 0) {
+            if (-not (Test-Path 'Function:\Sync-ArsenikUserEnv')) {
+                $envSyncScript = Join-Path (Get-KaanProfileRoot) 'profile.ps1'
+                if ([System.IO.File]::Exists($envSyncScript)) { . $envSyncScript }
+            }
+            if (Test-Path 'Function:\Sync-ArsenikUserEnv') { Sync-ArsenikUserEnv }
+        }
     }
 
     if ($Full) {

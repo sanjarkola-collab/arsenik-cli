@@ -1812,4 +1812,38 @@ Describe 'Feature 27: R5-Modern-Helpers & R4-Guncelle-Full & PingZero-Jitter' -T
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'GRADE:Cok Iyi \(Hafif Dalgalanma\)'
     }
+
+    It 'F27.4: ports/portlar and dnsleak/dnsleaktest resolve without circular alias recursion' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $null = ports -Filter 'NonExistent99999'
+            $null = portlar -Filter 'NonExistent99999'
+            $dnsCmd = Get-Command -Name 'dnsleak' -ErrorAction SilentlyContinue
+            $dnsAlt = Get-Command -Name 'dnsleaktest' -ErrorAction SilentlyContinue
+            $dnsAlias = Get-Command -Name 'dns' -ErrorAction SilentlyContinue
+            $dnsOk = ($dnsCmd -and $dnsCmd.CommandType -eq 'Function' -and $dnsAlt -and ($dnsAlt.CommandType -eq 'Function' -or $dnsAlt.Definition -eq 'dnsleak') -and $dnsAlias -and ($dnsAlias.Definition -eq 'dnsleak' -or $dnsAlias.ResolvedCommandName -eq 'dnsleak'))
+            Write-Output ('PORTS_DNS_OK:' + $dnsOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'PORTS_DNS_OK:True'
+    }
+
+    It 'F27.5: kaantrace treats LazyLoader info logs as Hata yok and Sync-ArsenikUserEnv refreshes PATH' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $null = yardim
+            $ktOut = (kaantrace *>&1 | Out-String)
+            $env:PATH = "$env:SystemRoot\System32"
+            Sync-ArsenikUserEnv
+            $hasWinGet = ($env:PATH -match 'WinGet\\(Links|Packages)') -or ($env:PATH -match 'WindowsPowerShell')
+            Write-Output ('KT_OK:' + ($ktOut -match 'Hata yok' -and $ktOut -match 'LazyLoader'))
+            Write-Output ('PATH_OK:' + $hasWinGet)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'KT_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'PATH_OK:True'
+    }
 }

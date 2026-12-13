@@ -605,6 +605,9 @@ function global:arsenik-doktor {
         '(henuz yok)'
     }
     $traceCount = if ($global:ArsenikProfileTrace) { $global:ArsenikProfileTrace.Count } else { 0 }
+    $traceErrCount = if ($global:ArsenikProfileTrace) {
+        @($global:ArsenikProfileTrace | Where-Object { $_ -match '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b' }).Count
+    } else { 0 }
     $cp = [Console]::OutputEncoding.CodePage
 
     Write-ArsenikBanner -Title 'ARSENIK DOKTOR | Profil Saglik & Arac Envanteri' -Subtitle ("PowerShell {0} ({1}) | PID: {2}" -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition, $PID) -Accent 'Cyan'
@@ -613,7 +616,8 @@ function global:arsenik-doktor {
     Write-ArsenikKV -Key 'Yetki'            -Value $(if ($isAdmin) { 'Yonetici [ADMIN]' } else { 'Standart Kullanici' }) -ValueColor $(if ($isAdmin) { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'Konsol Kodlama'   -Value ("CodePage {0} ({1})" -f $cp, [Console]::OutputEncoding.EncodingName) -ValueColor $(if ($cp -eq 65001) { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'Yuklu AltSistem'  -Value $loadedMods -ValueColor 'Cyan'
-    Write-ArsenikKV -Key 'Trace Gunlugu'    -Value ("{0} kayit (incele: kaantrace)" -f $traceCount) -ValueColor $(if ($traceCount -eq 0) { 'Green' } else { 'Amber' })
+    $traceSummary = if ($traceErrCount -eq 0) { "0 hata ({0} bilgi)" -f $traceCount } else { "{0} hata / {1} kayit (incele: kaantrace)" -f $traceErrCount, $traceCount }
+    Write-ArsenikKV -Key 'Trace Gunlugu'    -Value $traceSummary -ValueColor $(if ($traceErrCount -eq 0) { 'Green' } else { 'Amber' })
     Write-ArsenikSectionEnd
 
     $tools = @(

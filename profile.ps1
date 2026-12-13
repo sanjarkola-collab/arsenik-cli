@@ -23,6 +23,39 @@ function global:Sync-ArsenikUserEnv {
                 $regKey.Dispose()
             }
         }
+
+        $pathSegments = [System.Collections.Generic.List[string]]::new()
+        $pathSeen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $addPathSegments = {
+            param([string]$RawPath)
+            if ([string]::IsNullOrWhiteSpace($RawPath)) { return }
+            foreach ($seg in ($RawPath -split ';')) {
+                $s = [System.Environment]::ExpandEnvironmentVariables($seg.Trim())
+                if ([string]::IsNullOrWhiteSpace($s)) { continue }
+                $norm = $s.Replace('/', '\').TrimEnd('\')
+                if ([string]::IsNullOrWhiteSpace($norm)) { $norm = $s }
+                if ($pathSeen.Add($norm)) {
+                    $pathSegments.Add($s)
+                }
+            }
+        }
+
+        $machKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $false)
+        if ($null -ne $machKey) {
+            try {
+                & $addPathSegments ([string]$machKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))
+            } finally { $machKey.Dispose() }
+        }
+        $userKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+        if ($null -ne $userKey) {
+            try {
+                & $addPathSegments ([string]$userKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames))
+            } finally { $userKey.Dispose() }
+        }
+        & $addPathSegments $env:PATH
+        if ($pathSegments.Count -gt 0) {
+            $env:PATH = ($pathSegments -join ';')
+        }
     } catch { $null = $_ }
 }
 
