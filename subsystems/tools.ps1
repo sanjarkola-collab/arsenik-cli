@@ -1,6 +1,6 @@
 ﻿# ==============================================================================
 #  ARSENIK CLI - TOOLS SUBSYSTEM (Windows PowerShell 5.1 & PS 7+)
-#  freellm, ai, kaanutil, kaangui, kaan-compile, kaan-test, cdk, goto-kaan
+#  freellm, ai
 # ==============================================================================
 
 if (-not (Test-Path 'Function:\Import-KaanProfileFunction')) {

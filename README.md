@@ -20,9 +20,10 @@
   4. **Fast.com (Netflix OCA)** (8 paralel akışlı video CDN & ISP throttling tespiti)
   5. **PingZero** (Paralel ICMP + ICMP engelleyen oyun sunucuları için otomatik **TCP 443** fallback + **P95** gecikme metriği)
   - Ek olarak **HTTP/2 sonda + HTTP/1.1 çoklu akış izolasyonu** (`SocketsHttpHandler`), tam kısaltmasız **IPv4/IPv6 CIDR, tüm aktif ağ geçitleri, IPv4+IPv6 DNS, yerel DNS proxy (`nextdns.exe`), Windows DoH uç noktaları ve Egress DNS PTR/Protokol/PoP + MTU telemetrisi** (`hiz-capraz` & `myip`), **Konsensus Hız**, motorlar arası **`SpreadPct`** sapması, tüm modlarda birleşik **`Confidence`** skoru, **Fiziksel Hat Verimliliği** (100 Mbps port/kablo tespiti dahil), **4 Senaryo Uygunluk Puanı**, `-Quick`, `-History`, `-ExportPath` desteği.
-- **`guncelle` & `cliguncelle` (Dayanıklı Paket & CLI Güncelleyici):**
-  - Yönetici oturumunda kullanıcı kapsamlı (`USER/PORTABLE`) WinGet paketleri için otomatik de-elevation (`runas.exe /trustlevel:0x20000` ile `0x8A15007D` / `-1978335107` çözümü), `-Source`, `-RefreshSources` ve `-TimeoutSeconds` desteği.
-  - `cliguncelle` / `cli-guncelle` için `-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules` filtreleri ve genel `npm`/`pip`/`uv` kısmi hata ve dosya kilidi (`os error 32`) izolasyonu.
+- **`guncelle`, `guncelle-full` & `cliguncelle` (Dayanıklı Paket & CLI Güncelleyici):**
+  - Yönetici oturumunda kullanıcı kapsamlı (`USER/PORTABLE`) WinGet paketleri için `explorer.exe` birincil token klonlama (`CreateProcessWithTokenW`) ile gerçek de-elevation (`0x8A15007D` / `-1978335107` çözümü), `-Auto`, `-Source`, `-RefreshSources` ve `-TimeoutSeconds` desteği.
+  - `guncelle-full` ile sıfır onaylı 4 katmanlı tam güncelleme (Winget + CLI + PS Modülleri + PnP Sürücüler + Defender/WAU + Arsenik CLI Git auto-sync).
+  - `cliguncelle` / `cli-guncelle` için `-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules` filtreleri, 6'lı paket kümeleme ve zaman aşımı/hata ikili arama (`bisect`) izolasyonu.
 - **Dual-Engine E2E & Adversarial Doğrulama:** Windows PowerShell 5.1 ve PowerShell 7+ üzerinde 143 testlik E2E paketi + 7 testlik Adversarial paketi.
 
 ---
@@ -84,7 +85,8 @@ flowchart LR
 ### Sistem (`system.ps1`)
 | Komut | Açıklama |
 |---|---|
-| `guncelle` | Winget paket güncelleyici; `USER/PORTABLE` paketlerde oto de-elevation (`0x8A15007D` / `-1978335107` çözümü) (`-Full`, `-ListOnly`, `-Exclude`, `-Source`, `-RefreshSources`, `-TimeoutSeconds`, `-DryRun`, `-Kapat`) |
+| `guncelle` | Winget paket güncelleyici; `USER/PORTABLE` paketlerde `explorer.exe` token de-elevation (`0x8A15007D` çözümü) (`-Full`, `-Auto`, `-ListOnly`, `-Exclude`, `-Source`, `-RefreshSources`, `-TimeoutSeconds`, `-DryRun`, `-Kapat`) |
+| `guncelle-full` | Onaysız 4 katmanlı tam ekosistem güncelleyici (Winget + CLI + Modüller + Sürücüler + Defender/WAU + Git senkronizasyonu) (`-SkipGitSync`, `-SkipModules`, `-DryRun`) |
 | `cliguncelle` / `cli-guncelle` | `npm`, `pip`, `pipx`, `uv`, `cargo`, `dotnet tool`, `pnpm`, `bun`, `gh`, `scoop`, `choco` güncelleyici; genel `npm`/`pip`/`uv` hata ve kilit izolasyonu (`-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules`, `-DryRun`) |
 | `donanim-guncelle` | Donanım & PnP sürücü tarama/onarım (`-ProblemOnly`, `-Scan`, `-Install`, `-DryRun`) |
 | `temizle` | 24 saatten eski güvenli Temp/CrashDump/DNS temizliği (`-GeriDonusum`, `-IncludePrefetch`) |
@@ -110,7 +112,8 @@ flowchart LR
 | `arsenik-doktor` | Profil sağlığı, yüklü alt sistemler ve 19 CLI aracı envanteri |
 | `ai <soru>` / `freellm` | Failover yapay zeka asistanı (pipeline destekli) |
 | `ytd` / `ytmp3` | YouTube en yüksek kalite MP4 / MP3 indirici (`yt-dlp`) |
-| `ll` / `la` / `view` | `eza` dosya listesi ve `bat` renkli dosya görüntüleyici |
+| `ll` / `la` / `tree` / `view` | `eza` dosya listesi/ağaç görünümü ve `bat` renkli dosya görüntüleyici |
+| `mkcd` / `fz` / `ep` | Dizin oluştur + gir \| `fd`+`fzf` etkileşimli atlama \| profili düzenle (`profil-duzenle`) |
 | `z` / `zi` / `Ctrl+R` | `zoxide` dizin atlama ve `fzf` tekilleştirilmiş geçmiş arama |
 | `gs` / `ga` / `gcommit` / `gp` / `gl` / `gd` / `gb` / `gco` / `gundo` | Hızlı Git kısayolları |
 | `reload-profile` / `kaantrace` | Profili temiz yeniden yükler / profil olay günlüğünü gösterir |

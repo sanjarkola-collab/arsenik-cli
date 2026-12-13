@@ -361,6 +361,7 @@ function global:guncelle {
         [string]$Id,
         [string[]]$Exclude = @(),
         [switch]$Silent,
+        [switch]$Auto,
         [switch]$IncludeUnknown,
         [switch]$Full,
         [switch]$DryRun,
@@ -370,6 +371,8 @@ function global:guncelle {
         [switch]$PassThru,
         [string]$Source,
         [switch]$RefreshSources,
+        [switch]$SkipModules,
+        [switch]$SkipGitSync,
         [ValidateRange(30, 900)]
         [int]$TimeoutSeconds = 180
     )
@@ -535,7 +538,7 @@ function global:guncelle {
     $results = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     if (-not $isSimulation -and $packages.Count -gt 0) {
-        if (-not $Silent -and -not $Id -and -not $Kapat -and [Environment]::UserInteractive) {
+        if (-not $Silent -and -not $Auto -and -not $Id -and -not $Kapat -and [Environment]::UserInteractive) {
             if (-not $isAdmin -and $hasAdminPackage) {
                 Write-Host "  [!] Bazi paketler Yonetici (Admin/UAC) izni gerektirir; standart oturumda takilabilir." -ForegroundColor Yellow
             }
@@ -638,7 +641,7 @@ function global:guncelle {
 
     if ($Full) {
         Write-ArsenikSection -Title 'TIER 2/4 : GELISTIRICI & PAKET YONETICI CLI ARACLARI' -Accent 'Purple'
-        $cliRes = @(cliguncelle -WhatIf:$isSimulation -Silent:$Silent -Force:$Force)
+        $cliRes = @(cliguncelle -WhatIf:$isSimulation -Silent:$Silent -Force:$Force -IncludeModules:($Auto -and -not $SkipModules))
         if ($cliRes.Count -gt 0) {
             foreach ($c in $cliRes) {
                 $executiveReport.Add([PSCustomObject]@{
@@ -697,6 +700,34 @@ function global:guncelle {
                 }
             } else {
                 $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Windows Update (WAU)'; Status = 'Simulasyon'; Action = 'wau -Scan'; Diagnostic = 'Basarili' })
+            }
+        }
+        if (-not $SkipGitSync) {
+            $repoRoot = Get-KaanProfileRoot
+            $gitCmd = Get-Command git.exe, git -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($gitCmd -and $repoRoot -and (Test-Path -LiteralPath (Join-Path $repoRoot '.git'))) {
+                if ($isSimulation) {
+                    $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Arsenik CLI (Git)'; Status = 'Simulasyon'; Action = 'git pull --ff-only'; Diagnostic = 'Basarili' })
+                } else {
+                    try {
+                        $dirtyRes = Invoke-ArsenikCliProcess -FilePath $gitCmd.Source -ArgumentList @('-C', $repoRoot, 'status', '--porcelain') -TimeoutSeconds 10
+                        $originRes = Invoke-ArsenikCliProcess -FilePath $gitCmd.Source -ArgumentList @('-C', $repoRoot, 'remote', 'get-url', 'origin') -TimeoutSeconds 10
+                        if ($originRes.ExitCode -ne 0) {
+                            $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Arsenik CLI (Git)'; Status = 'Atlandi'; Action = 'git pull --ff-only'; Diagnostic = 'origin remote yok' })
+                        } elseif (-not [string]::IsNullOrWhiteSpace($dirtyRes.Output)) {
+                            $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Arsenik CLI (Git)'; Status = 'Atlandi'; Action = 'git pull --ff-only'; Diagnostic = 'Yerel degisiklik mevcut' })
+                        } else {
+                            $pullRes = Invoke-ArsenikCliProcess -FilePath $gitCmd.Source -ArgumentList @('-C', $repoRoot, 'pull', '--ff-only') -TimeoutSeconds 20
+                            if ($pullRes.ExitCode -eq 0) {
+                                $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Arsenik CLI (Git)'; Status = 'Basarili'; Action = 'git pull --ff-only'; Diagnostic = 'Senkronize' })
+                            } else {
+                                $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Arsenik CLI (Git)'; Status = 'Basarisiz'; Action = 'git pull --ff-only'; Diagnostic = $pullRes.Diagnostic })
+                            }
+                        }
+                    } catch {
+                        $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Arsenik CLI (Git)'; Status = 'Basarisiz'; Action = 'git pull --ff-only'; Diagnostic = $_.Exception.Message })
+                    }
+                }
             }
         }
 
@@ -785,6 +816,7 @@ function global:guncelle-tam {
         [Parameter(Position = 0)][string]$Id,
         [string[]]$Exclude = @(),
         [switch]$Silent,
+        [switch]$Auto,
         [switch]$IncludeUnknown,
         [switch]$DryRun,
         [switch]$Force,
@@ -793,6 +825,8 @@ function global:guncelle-tam {
         [switch]$PassThru,
         [string]$Source,
         [switch]$RefreshSources,
+        [switch]$SkipModules,
+        [switch]$SkipGitSync,
         [ValidateRange(30, 900)]
         [int]$TimeoutSeconds = 180
     )
@@ -810,6 +844,7 @@ function global:guncelle-sistem {
         [Parameter(Position = 0)][string]$Id,
         [string[]]$Exclude = @(),
         [switch]$Silent,
+        [switch]$Auto,
         [switch]$DryRun,
         [switch]$Force,
         [switch]$ListOnly,
@@ -817,6 +852,8 @@ function global:guncelle-sistem {
         [switch]$PassThru,
         [string]$Source,
         [switch]$RefreshSources,
+        [switch]$SkipModules,
+        [switch]$SkipGitSync,
         [ValidateRange(30, 900)]
         [int]$TimeoutSeconds = 180
     )
@@ -825,6 +862,38 @@ function global:guncelle-sistem {
     $params['Full'] = $true
     $params['IncludeUnknown'] = $true
     if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('Sistem', 'guncelle-sistem')) {
+        guncelle @params
+    }
+}
+
+function global:guncelle-full {
+    <#
+    .SYNOPSIS
+        Onaysiz 4-katmanli tam ekosistem guncelleyici (Winget + CLI + Moduller + Suruculer + Defender/WAU + Git).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Position = 0)][string]$Id,
+        [string[]]$Exclude = @(),
+        [switch]$Silent,
+        [switch]$IncludeUnknown,
+        [switch]$DryRun,
+        [switch]$Force,
+        [switch]$ListOnly,
+        [switch]$Kapat,
+        [switch]$PassThru,
+        [string]$Source,
+        [switch]$RefreshSources,
+        [switch]$SkipGitSync,
+        [switch]$SkipModules,
+        [ValidateRange(30, 900)]
+        [int]$TimeoutSeconds = 180
+    )
+    $params = @{}
+    foreach ($k in $PSBoundParameters.Keys) { $params[$k] = $PSBoundParameters[$k] }
+    $params['Full'] = $true
+    $params['Auto'] = $true
+    if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('Sistem', 'guncelle-full')) {
         guncelle @params
     }
 }
@@ -1500,9 +1569,9 @@ function global:cliguncelle {
                     $runNpmBatch = {
                         param([string[]]$Batch)
                         if (-not $Batch -or $Batch.Count -eq 0) { return }
-                        $bArgs = @('update', '-g') + $Batch
+                        $bArgs = @('update', '-g', '--no-audit', '--no-fund') + $Batch
                         if ($Force) { $bArgs += '--force' }
-                        $bRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $bArgs -TimeoutSeconds 90
+                        $bRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $bArgs -TimeoutSeconds 60
                         $bLog = Remove-ArsenikAnsiAndSpinner -Text $bRes.CombinedLog
 
                         if ($bRes.ExitCode -eq 0) {
@@ -1510,7 +1579,7 @@ function global:cliguncelle {
                             return
                         }
 
-                        if ($Batch.Count -gt 1 -and (-not $bRes.TimedOut) -and ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|EBUSY|EPERM|ENOTEMPTY|EACCES')) {
+                        if ($Batch.Count -gt 1 -and ($bRes.TimedOut -or ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|EBUSY|EPERM|ENOTEMPTY|EACCES|ETARGET|ERESOLVE'))) {
                             $mid = [int][math]::Floor($Batch.Count / 2)
                             $left  = @($Batch[0..($mid - 1)])
                             $right = @($Batch[$mid..($Batch.Count - 1)])
@@ -1521,7 +1590,7 @@ function global:cliguncelle {
 
                         if ($Batch.Count -eq 1) {
                             $pkgOne = $Batch[0]
-                            if ((-not $bRes.TimedOut) -and ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME')) {
+                            if ((-not $bRes.TimedOut) -and ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|ETARGET')) {
                                 $npmState.Unresolvable++
                             } elseif ((-not $bRes.TimedOut) -and ($bLog -match '(?i)EBUSY|EPERM|ENOTEMPTY|EACCES')) {
                                 $npmState.Locked++
@@ -1536,7 +1605,12 @@ function global:cliguncelle {
                         $npmState.HardFail += $Batch.Count
                     }
 
-                    & $runNpmBatch -Batch $validNpmPkgs
+                    $chunkSize = 6
+                    for ($ci = 0; $ci -lt $validNpmPkgs.Count; $ci += $chunkSize) {
+                        $endIdx = [math]::Min($ci + $chunkSize - 1, $validNpmPkgs.Count - 1)
+                        $chunk = @($validNpmPkgs[$ci..$endIdx])
+                        & $runNpmBatch -Batch $chunk
+                    }
 
                     $totalSkipped = $skippedLocalInvalid + $npmState.Unresolvable
                     if ($npmState.HardFail -gt 0) {
@@ -2967,7 +3041,8 @@ function global:wau {
             if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
             $logFile = Join-Path $logDir "WingetAutoUpdate.log"
             $logFileEscaped = $logFile.Replace("'", "''")
-            $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"Start-Transcript -Path '$logFileEscaped' -Append; winget upgrade --all --include-unknown --accept-package-agreements --accept-source-agreements --silent --disable-interactivity; Stop-Transcript`""
+            $profEscaped = (Join-Path (Get-KaanProfileRoot) 'Microsoft.PowerShell_profile.ps1').Replace("'", "''")
+            $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"Start-Transcript -Path '$logFileEscaped' -Append; . '$profEscaped'; guncelle -Auto -Silent; Stop-Transcript`""
             $taskAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $cmdArgs
             $trigger = New-ScheduledTaskTrigger -Daily -At 12:00
             $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest

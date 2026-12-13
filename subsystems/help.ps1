@@ -45,8 +45,9 @@ function global:yardim {
 
     if ($showSistem) {
         [void]$sb.AppendLine("`n  $($t.Blue)$($t.Bold)SISTEM$($t.Reset)")
-        & $addRow 'guncelle'         'Winget guncelleyici (-Full|-ListOnly|-Exclude|-Source|-RefreshSources|-TimeoutSeconds|-Kapat)' $t.Amber
-        & $addNote '-> USER/PORTABLE paketlerde oto de-elevation (0x8A15007D / -1978335107 cozumu)'
+        & $addRow 'guncelle'         'Winget guncelleyici (-Full|-Auto|-ListOnly|-Exclude|-Source|-RefreshSources|-TimeoutSeconds|-Kapat)' $t.Amber
+        & $addNote '-> USER/PORTABLE paketlerde oto de-elevation (Explorer token: 0x8A15007D / -1978335107 cozumu)'
+        & $addRow 'guncelle-full'    'Onaysiz 4-katmanli tam guncelleme (Winget + CLI + Moduller + Suruculer + Defender/WAU + Git)' $t.Amber
         & $addRow 'cliguncelle'      'npm, pip, uv, cargo, dotnet, pnpm, bun, gh, scoop, choco (cli-guncelle)' $t.Amber
         & $addNote '-> -Tool|-Exclude|-IncludePipPackages|-IncludeModules | npm/pip/uv kilit & hata izolasyonu'
         & $addRow 'donanim-guncelle' 'Donanim ve PnP surucu tarama/onarim ([-Install])' $t.Amber
@@ -75,10 +76,9 @@ function global:yardim {
         & $addRow 'arsenik-doktor'   'Profil sagligi ve CLI arac envanteri' $t.Purple
         & $addRow 'ai <soru>'        'Failover yapay zeka asistani (pipeline destekli)' $t.Purple
         & $addRow 'ytd / ytmp3'      'YouTube en yuksek kalite MP4 / MP3 indirici' $t.Purple
-        & $addRow 'll / la'          'Modern eza dosya listesi (git + ikonlar)' $t.Purple
-        & $addRow 'view <dosya>'     'bat ile renkli dosya goruntuleme' $t.Purple
-        & $addRow 'z / zi <dizin>'   'zoxide akilli dizin atlama (Ctrl+R: fzf gecmis)' $t.Purple
-        & $addRow 'reload-profile'   'Profili temiz yeniden yukler' $t.Purple
+        & $addRow 'll / la / tree'    'Modern eza dosya listesi ve agac gorunumu (git + ikonlar)' $t.Purple
+        & $addRow 'view / mkcd / fz'  'bat dosya goruntuleme | dizin olustur+gir | fd+fzf hizli atlama' $t.Purple
+        & $addRow 'ep / reload-profile' 'Profili duzenle (profil-duzenle) | temiz yeniden yukle' $t.Purple
         & $addRow 'kaantrace'        'Profil hata ve olay gunlugunu gosterir' $t.Purple
     }
 

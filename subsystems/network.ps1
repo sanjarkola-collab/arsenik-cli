@@ -2104,7 +2104,8 @@ function global:Invoke-ArsenikPingZeroEngine {
     $bestP95 = if ($best -and $best.PSObject.Properties['P95Ms']) { $best.P95Ms } else { $null }
 
     $gradePing = if ($best) { $best.AvgMs } else { 9999.0 }
-    $gamingGrade = if ($gradePing -lt 25) { 'Kusursuz (E-Spor / Turnuva Duzeyi)' }
+    $gamingGrade = if ($gradePing -lt 25 -and $gameJitter -le 5.0 -and ($null -eq $bestP95 -or [double]$bestP95 -lt 35.0)) { 'Kusursuz (E-Spor / Turnuva Duzeyi)' }
+                   elseif ($gradePing -lt 25) { 'Cok Iyi (Hafif Dalgalanma)' }
                    elseif ($gradePing -lt 50) { 'Cok Iyi (Akici Rekabetci Oyun)' }
                    elseif ($gradePing -lt 85) { 'Orta (Kabul Edilebilir Gecikme)' }
                    else { 'Yuksek (Takilma Riski)' }
@@ -2514,7 +2515,7 @@ function global:hiz-capraz {
             $pingResult = Invoke-ArsenikPingZeroEngine -Count $pzCount -Quiet:($Quick -and -not $runAll)
             if ($pingResult.Status -eq 'Success') {
                 if (-not ($Quick -and -not $runAll)) {
-                    $pzP95Str = if ($null -ne $pingResult.BestP95Ms) { ", P95 $($pingResult.BestP95Ms) ms" } else { '' }
+                    $pzP95Str = if ($null -ne $pingResult.BestP95Ms) { (", P95 {0} ms" -f $pingResult.BestP95Ms) } else { '' }
                     Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $pingResult.BestHub, $pingResult.BestAvgMs, $pzP95Str, $pingResult.JitterMs) -ValueColor 'Green'
                     Write-ArsenikKV -Key 'E-Spor Durumu' -Value $pingResult.GamingGrade -ValueColor 'Cyan'
                 }
@@ -2598,7 +2599,13 @@ function global:hiz-capraz {
             Write-Host ($rowFmt -f '3. Fast.com (Netflix)', 'OCA Akis', '--', '--', 'Olculemedi', '') -ForegroundColor DarkGray
         }
         if ($pingResult -and $pingResult.Status -eq 'Success') {
-            Write-Host ($rowFmt -f '4. PingZero (E-Spor)', (& $cell $pingResult.BestAvgMs '{0} ms'), (& $cell $pingResult.JitterMs '+-{0} ms'), '--', (Format-ArsenikTruncate -Text $pingResult.GamingGrade -MaxLength 16), '') -ForegroundColor Yellow
+            $pzShortGrade = switch -Wildcard ($pingResult.GamingGrade) {
+                'Kusursuz*' { 'E-Spor: Kusursuz' }
+                'Cok Iyi*'  { 'E-Spor: Cok Iyi' }
+                'Orta*'     { 'E-Spor: Orta' }
+                default     { 'Yuksek Gecikme' }
+            }
+            Write-Host ($rowFmt -f '4. PingZero (E-Spor)', (& $cell $pingResult.BestAvgMs '{0} ms'), (& $cell $pingResult.JitterMs '+-{0} ms'), '--', $pzShortGrade, '') -ForegroundColor Yellow
         } else {
             Write-Host ($rowFmt -f '4. PingZero (E-Spor)', '--', '--', '--', 'Olculemedi', '') -ForegroundColor DarkGray
         }
@@ -2651,7 +2658,8 @@ function global:hiz-capraz {
         $okDispGrade = if ($ooklaResult -and $ooklaResult.OfficialWaveformGrade) { $ooklaResult.OfficialWaveformGrade } elseif ($ooklaResult) { $ooklaResult.Grade } else { $null }
         if ($ooklaResult -and $okDispGrade) {
             $okStrictNote = if ($ooklaResult.Grade -and $ooklaResult.Grade -ne $okDispGrade) { " | Siki esik: $($ooklaResult.Grade)" } else { '' }
-            Write-ArsenikKV -Key 'Bufferbloat (Ookla)' -KeyWidth 20 -Value ("[ {0} ] - Indirme: +{1} ms, Yukleme: +{2} ms{3}" -f $okDispGrade, $ooklaResult.DeltaDown, $ooklaResult.DeltaUp, $okStrictNote) -ValueColor 'Amber'
+            $okQueueNote = if ((($ooklaResult.DeltaDown -ge 1000) -or ($ooklaResult.DeltaUp -ge 1000)) -and $waveformResult -and ($waveformResult.DeltaDown -lt 200) -and ($waveformResult.DeltaUp -lt 200)) { ' (Coklu-akis TCP kuyruk doyumu)' } else { '' }
+            Write-ArsenikKV -Key 'Bufferbloat (Ookla)' -KeyWidth 20 -Value ("[ {0} ] - Indirme: +{1} ms, Yukleme: +{2} ms{3}{4}" -f $okDispGrade, $ooklaResult.DeltaDown, $ooklaResult.DeltaUp, $okStrictNote, $okQueueNote) -ValueColor 'Amber'
         }
         if ($netCtx -and $netCtx.Medium -eq 'Wi-Fi' -and (($pingResult -and $pingResult.GatewayJitterMs -gt 3) -or ($wfDispGrade -in @('C','D','F')))) {
             Write-ArsenikKV -Key 'Wi-Fi Uyarisi' -KeyWidth 20 -Value 'Kablosuz ag (Wi-Fi) airtime kuyrugu gecikmeyi artiriyor; kablo onerilir.' -ValueColor 'Amber'
@@ -2710,7 +2718,7 @@ function global:hiz-capraz {
             Write-ArsenikKV -Key 'Bufferbloat' -Value ("{0} (Indirme: {1}, Yukleme: {2})" -f (Format-ArsenikBadge -Text $qGrade -Level $qLvl), $waveformResult.DownloadDeltaMs, $waveformResult.UploadDeltaMs) -ValueColor 'Amber'
         }
         if ($pingResult -and $pingResult.Status -eq 'Success') {
-            $qP95Str = if ($null -ne $pingResult.BestP95Ms) { ", P95 $($pingResult.BestP95Ms) ms" } else { '' }
+            $qP95Str = if ($null -ne $pingResult.BestP95Ms) { (", P95 {0} ms" -f $pingResult.BestP95Ms) } else { '' }
             Write-ArsenikKV -Key 'Oyun Ping' -Value ("{0} ms{1} ({2}) | {3}" -f $pingResult.BestAvgMs, $qP95Str, $pingResult.BestHub, $pingResult.GamingGrade) -ValueColor 'Green'
         }
         Write-ArsenikSectionEnd
@@ -2727,7 +2735,9 @@ function global:hiz-capraz {
                     try { $o = $hl | ConvertFrom-Json -ErrorAction SilentlyContinue; if ($o) { $prevEntries.Add($o) } } catch { }
                 }
             }
-            $prevEntry = if ($prevEntries.Count -gt 0) { $prevEntries[$prevEntries.Count - 1] } else { $null }
+            $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
+            $sameModeEntries = @($prevEntries | Where-Object { $_.Mode -eq $currMode })
+            $prevEntry = if ($sameModeEntries.Count -gt 0) { $sameModeEntries[$sameModeEntries.Count - 1] } elseif ($prevEntries.Count -gt 0) { $prevEntries[$prevEntries.Count - 1] } else { $null }
             $currDl   = if ($ooklaResult -and $ooklaResult.DownloadMbps) { [double]$ooklaResult.DownloadMbps } elseif ($cfResult -and $cfResult.DownloadMbps) { [double]$cfResult.DownloadMbps } elseif ($libreResult -and $libreResult.DownloadMbps) { [double]$libreResult.DownloadMbps } else { $null }
             $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
             $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
@@ -2739,7 +2749,7 @@ function global:hiz-capraz {
                 $pDiff = if ($null -ne $currPing -and $null -ne $prevEntry.PingMs) {
                     $dp = [math]::Round($currPing - [double]$prevEntry.PingMs, 1)
                     $pSign = if ($dp -ge 0) { '+' } else { '' }
-                    " | Ping: $pSign$dp ms"
+                    (" | Ping: {0}{1} ms" -f $pSign, $dp)
                 } else { '' }
                 $histDls = @($prevEntries | Where-Object { $null -ne $_.DownloadMbps } | ForEach-Object { [double]$_.DownloadMbps })
                 if ($null -ne $currDl) { $histDls += $currDl }

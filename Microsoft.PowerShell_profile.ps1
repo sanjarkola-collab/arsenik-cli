@@ -116,6 +116,61 @@ function global:chrome {
     }
 }
 
+# Modern QoL Helpers (Zero startup cost; tools lazy-resolved on first call)
+function global:mkcd {
+    param([Parameter(Mandatory = $true, Position = 0)][string]$Path)
+    $null = New-Item -ItemType Directory -Path $Path -Force
+    Set-Location -LiteralPath $Path
+}
+
+function global:tree {
+    if (-not $script:ArsenikEzaChecked) {
+        $script:ArsenikEzaChecked = $true
+        $cmd = Get-Command eza.exe -ErrorAction SilentlyContinue
+        if ($cmd) { $script:ArsenikEzaExe = $cmd.Source }
+    }
+    if ($script:ArsenikEzaExe) {
+        & $script:ArsenikEzaExe --tree --icons --level=3 @args
+    } else {
+        & tree.com /F /A @args
+    }
+}
+
+$script:ArsenikFdExe = $null
+$script:ArsenikFdChecked = $false
+function global:fz {
+    param([Parameter(Position = 0)][string]$Path = '.')
+    $fzfCmd = Get-Command fzf.exe -ErrorAction SilentlyContinue
+    if (-not $fzfCmd) { Write-Warning 'fzf.exe bulunamadi.'; return }
+    if (-not $script:ArsenikFdChecked) {
+        $script:ArsenikFdChecked = $true
+        $fdCmd = Get-Command fd.exe -ErrorAction SilentlyContinue
+        if ($fdCmd) { $script:ArsenikFdExe = $fdCmd.Source }
+    }
+    $items = if ($script:ArsenikFdExe) {
+        & $script:ArsenikFdExe --hidden --exclude .git --max-depth 5 . $Path
+    } else {
+        Get-ChildItem -LiteralPath $Path -Recurse -Depth 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+    }
+    $sel = $items | & $fzfCmd.Source --height 50% --layout=reverse --border=rounded --prompt='  fz > '
+    if ([string]::IsNullOrWhiteSpace($sel)) { return }
+    if (Test-Path -LiteralPath $sel -PathType Container) {
+        Set-Location -LiteralPath $sel
+    } else {
+        Write-Output $sel
+    }
+}
+
+function global:ep {
+    $profFile = if ($global:ArsenikProfileRoot) { Join-Path $global:ArsenikProfileRoot 'Microsoft.PowerShell_profile.ps1' } else { $PROFILE }
+    $codeCmd = Get-Command code.cmd, code.exe, code -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($codeCmd) {
+        & $codeCmd.Source $profFile
+    } else {
+        & notepad.exe $profFile
+    }
+}
+
 # -- 5. Deferred Engine Event Hooks (Applies on first idle moment to eliminate startup lag)
 if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
     $null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -SupportEvent -Action {
@@ -490,16 +545,16 @@ $global:ArsenikStubs = @{
         'Get-KaanProfileRoot', 'Get-KaanUtilRoot', 'Test-KaanProfileElevated', 'Import-KaanProfileFunction', 'Get-KaanProfileShellFolder'
     )
     'system'   = @(
-        'durum', 'uptime', 'admin', 'sudo', 'su', 'yukselt',
-        'guncelle', 'guncelle-tam', 'guncelle-sistem', 'cliguncelle', 'cli-guncelle',
+        'durum', 'uptime', 'admin', 'sudo', 'yukselt',
+        'guncelle', 'guncelle-tam', 'guncelle-sistem', 'guncelle-full', 'cliguncelle', 'cli-guncelle',
         'donanim-guncelle', 'driver-liste', 'driverguncelle', 'otokapat', 'iptalkapat', 'temizle', 'wau'
     )
     'network'  = @(
-        'bufferbloat', 'hiz-capraz', 'hizcapraz', 'speedtest', 'librespeed', 'pingzero',
-        'fast', 'dnstest', 'dns-test', 'dnsleak', 'dns', 'dnsleaktest', 'flushdns', 'dns-temizle',
-        'ports', 'portlar', 'acik-portlar', 'suphe', 'killport', 'findport',
-        'myip', 'benim-ip', 'ytd', 'ytmp3',
-        'waveform', 'waveform-cli', 'waveform-test',
+        'bufferbloat', 'hiz-capraz', 'speedtest', 'librespeed', 'pingzero',
+        'fast', 'dnstest', 'dnsleak', 'flushdns',
+        'ports', 'killport', 'findport',
+        'myip', 'ytd', 'ytmp3',
+        'waveform',
         'dpi', 'dpi-durum', 'sansur-tara', 'dpi-tara', 'dpi-baslat', 'dpi-durdur'
     )
     'tools'    = @('freellm', 'ai')
@@ -532,11 +587,11 @@ function global:durum { if ($MyInvocation.ExpectingInput) { $input | Invoke-Arse
 function global:uptime { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'uptime' $args } else { Invoke-ArsenikLazy 'system' 'uptime' $args } }
 function global:admin { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'admin' $args } else { Invoke-ArsenikLazy 'system' 'admin' $args } }
 function global:sudo { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'sudo' $args } else { Invoke-ArsenikLazy 'system' 'sudo' $args } }
-function global:su { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'su' $args } else { Invoke-ArsenikLazy 'system' 'su' $args } }
 function global:yukselt { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'yukselt' $args } else { Invoke-ArsenikLazy 'system' 'yukselt' $args } }
 function global:guncelle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'guncelle' $args } else { Invoke-ArsenikLazy 'system' 'guncelle' $args } }
 function global:guncelle-tam { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'guncelle-tam' $args } else { Invoke-ArsenikLazy 'system' 'guncelle-tam' $args } }
 function global:guncelle-sistem { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'guncelle-sistem' $args } else { Invoke-ArsenikLazy 'system' 'guncelle-sistem' $args } }
+function global:guncelle-full { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'guncelle-full' $args } else { Invoke-ArsenikLazy 'system' 'guncelle-full' $args } }
 function global:cliguncelle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'cliguncelle' $args } else { Invoke-ArsenikLazy 'system' 'cliguncelle' $args } }
 function global:cli-guncelle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'cli-guncelle' $args } else { Invoke-ArsenikLazy 'system' 'cli-guncelle' $args } }
 function global:donanim-guncelle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'donanim-guncelle' $args } else { Invoke-ArsenikLazy 'system' 'donanim-guncelle' $args } }
@@ -548,31 +603,20 @@ function global:temizle { if ($MyInvocation.ExpectingInput) { $input | Invoke-Ar
 function global:wau { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'wau' $args } else { Invoke-ArsenikLazy 'system' 'wau' $args } }
 function global:bufferbloat { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'bufferbloat' $args } else { Invoke-ArsenikLazy 'network' 'bufferbloat' $args } }
 function global:hiz-capraz { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'hiz-capraz' $args } else { Invoke-ArsenikLazy 'network' 'hiz-capraz' $args } }
-function global:hizcapraz { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'hizcapraz' $args } else { Invoke-ArsenikLazy 'network' 'hizcapraz' $args } }
 function global:speedtest { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'speedtest' $args } else { Invoke-ArsenikLazy 'network' 'speedtest' $args } }
 function global:librespeed { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'librespeed' $args } else { Invoke-ArsenikLazy 'network' 'librespeed' $args } }
 function global:pingzero { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'pingzero' $args } else { Invoke-ArsenikLazy 'network' 'pingzero' $args } }
 function global:fast { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'fast' $args } else { Invoke-ArsenikLazy 'network' 'fast' $args } }
 function global:dnstest { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dnstest' $args } else { Invoke-ArsenikLazy 'network' 'dnstest' $args } }
-function global:dns-test { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dns-test' $args } else { Invoke-ArsenikLazy 'network' 'dns-test' $args } }
 function global:dnsleak { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dnsleak' $args } else { Invoke-ArsenikLazy 'network' 'dnsleak' $args } }
-function global:dns { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dns' $args } else { Invoke-ArsenikLazy 'network' 'dns' $args } }
-function global:dnsleaktest { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dnsleaktest' $args } else { Invoke-ArsenikLazy 'network' 'dnsleaktest' $args } }
 function global:flushdns { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'flushdns' $args } else { Invoke-ArsenikLazy 'network' 'flushdns' $args } }
-function global:dns-temizle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dns-temizle' $args } else { Invoke-ArsenikLazy 'network' 'dns-temizle' $args } }
 function global:ports { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'ports' $args } else { Invoke-ArsenikLazy 'network' 'ports' $args } }
-function global:portlar { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'portlar' $args } else { Invoke-ArsenikLazy 'network' 'portlar' $args } }
-function global:acik-portlar { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'acik-portlar' $args } else { Invoke-ArsenikLazy 'network' 'acik-portlar' $args } }
-function global:suphe { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'suphe' $args } else { Invoke-ArsenikLazy 'network' 'suphe' $args } }
 function global:killport { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'killport' $args } else { Invoke-ArsenikLazy 'network' 'killport' $args } }
 function global:findport { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'findport' $args } else { Invoke-ArsenikLazy 'network' 'findport' $args } }
 function global:myip { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'myip' $args } else { Invoke-ArsenikLazy 'network' 'myip' $args } }
-function global:benim-ip { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'benim-ip' $args } else { Invoke-ArsenikLazy 'network' 'benim-ip' $args } }
 function global:ytd { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'ytd' $args } else { Invoke-ArsenikLazy 'network' 'ytd' $args } }
 function global:ytmp3 { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'ytmp3' $args } else { Invoke-ArsenikLazy 'network' 'ytmp3' $args } }
 function global:waveform { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'waveform' $args } else { Invoke-ArsenikLazy 'network' 'waveform' $args } }
-function global:waveform-cli { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'waveform-cli' $args } else { Invoke-ArsenikLazy 'network' 'waveform-cli' $args } }
-function global:waveform-test { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'waveform-test' $args } else { Invoke-ArsenikLazy 'network' 'waveform-test' $args } }
 function global:dpi { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi' $args } else { Invoke-ArsenikLazy 'network' 'dpi' $args } }
 function global:dpi-durum { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi-durum' $args } else { Invoke-ArsenikLazy 'network' 'dpi-durum' $args } }
 function global:sansur-tara { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'sansur-tara' $args } else { Invoke-ArsenikLazy 'network' 'sansur-tara' $args } }
@@ -588,10 +632,24 @@ $script:arsenikAliases = @{
     '-guncelle'        = 'guncelle'
     'güncelle-tam'     = 'guncelle-tam'
     'güncelle-sistem'  = 'guncelle-sistem'
+    'güncelle-full'    = 'guncelle-full'
     'cligüncelle'      = 'cliguncelle'
     'donanım-güncelle' = 'donanim-guncelle'
     '-hiz-capraz'      = 'hiz-capraz'
+    'hizcapraz'        = 'hiz-capraz'
+    'dns-test'         = 'dnstest'
+    'dns'              = 'dnsleak'
+    'dnsleaktest'      = 'dnsleak'
+    'dns-temizle'      = 'flushdns'
+    'portlar'          = 'ports'
+    'acik-portlar'     = 'ports'
+    'suphe'            = 'ports'
+    'benim-ip'         = 'myip'
+    'waveform-cli'     = 'waveform'
+    'waveform-test'    = 'waveform'
+    'su'               = 'admin'
     'profil-saglik'    = 'arsenik-doktor'
+    'profil-duzenle'   = 'ep'
 }
 foreach ($ak in $script:arsenikAliases.Keys) {
     $null = $ExecutionContext.InvokeProvider.Item.Set(('Alias:' + $ak), $script:arsenikAliases[$ak])

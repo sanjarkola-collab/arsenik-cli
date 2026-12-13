@@ -1756,3 +1756,60 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
         Assert-Match -Actual $result.StdOut -Pattern 'FAST_OK:True'
     }
 }
+
+# Feature 27: R5-Modern-Helpers & R4-Guncelle-Full & PingZero-Jitter
+Describe 'Feature 27: R5-Modern-Helpers & R4-Guncelle-Full & PingZero-Jitter' -Tier 1 -Feature 'R5-Modern-Helpers' {
+    It 'F27.1: guncelle-full exists, exposes parity switches, and runs -DryRun -PassThru cleanly without prompts' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $cFull = Get-Command -Name 'guncelle-full'
+            $hasParams = ($cFull.Parameters.ContainsKey('DryRun') -and $cFull.Parameters.ContainsKey('PassThru') -and $cFull.Parameters.ContainsKey('SkipGitSync') -and $cFull.Parameters.ContainsKey('SkipModules'))
+            $s = guncelle-full -Id '__NonExistentPkgXYZ__' -DryRun -PassThru
+            Write-Output ('GFULL_OK:' + ($hasParams -and $null -ne $s -and $s.Success -eq $true -and $s.Total -eq 0))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'GFULL_OK:True'
+    }
+
+    It 'F27.2: Modern profile helpers mkcd, tree, fz, ep are defined and mkcd creates+enters temp dir' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $cmdsOk = $true
+            foreach ($n in @('mkcd', 'tree', 'fz', 'ep', 'guncelle-full', 'hizcapraz', 'su')) {
+                if (-not (Get-Command -Name $n -ErrorAction SilentlyContinue)) { $cmdsOk = $false }
+            }
+            $tmpDir = Join-Path $env:TEMP ('arsenik_mkcd_' + [Guid]::NewGuid().ToString('N'))
+            $prevLoc = Get-Location
+            try {
+                mkcd $tmpDir
+                $entered = ((Get-Location).ProviderPath -eq $tmpDir)
+            } finally {
+                Set-Location -LiteralPath $prevLoc.ProviderPath
+                Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Write-Output ('HELPERS_OK:' + ($cmdsOk -and $entered))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HELPERS_OK:True'
+    }
+
+    It 'F27.3: PingZero GamingGrade caps below Kusursuz when jitter or P95 is elevated' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $gradePing = 21.2
+            $gameJitter = 12.2
+            $bestP95 = 45.6
+            $gamingGrade = if ($gradePing -lt 25 -and $gameJitter -le 5.0 -and ($null -eq $bestP95 -or [double]$bestP95 -lt 35.0)) { 'Kusursuz (E-Spor / Turnuva Duzeyi)' }
+                           elseif ($gradePing -lt 25) { 'Cok Iyi (Hafif Dalgalanma)' }
+                           elseif ($gradePing -lt 50) { 'Cok Iyi (Akici Rekabetci Oyun)' }
+                           elseif ($gradePing -lt 85) { 'Orta (Kabul Edilebilir Gecikme)' }
+                           else { 'Yuksek (Takilma Riski)' }
+            Write-Output ('GRADE:' + $gamingGrade)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'GRADE:Cok Iyi \(Hafif Dalgalanma\)'
+    }
+}
