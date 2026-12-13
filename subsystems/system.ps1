@@ -20,20 +20,87 @@ if (-not $global:ArsenikUiLoaded) {
 # ==============================================================================
 #  GUNCELLE: HIZLI WINGET VE EKOSISTEM GUNCELLEME (ARSENIK ENGINE v2)
 # ==============================================================================
+function global:Remove-ArsenikAnsiAndSpinner {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyString()]
+        [string]$Text,
+        [switch]$KeepCarriageReturnLines
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $clean = if ($Text.IndexOf([char]27) -ge 0) {
+        [regex]::Replace($Text, '(?:\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*(?:\x07|\x1B\\)|\x1B[@-_])', '')
+    } else {
+        $Text
+    }
+    if (-not $KeepCarriageReturnLines -and $clean.IndexOf([char]13) -ge 0) {
+        $clean = [regex]::Replace($clean, '(?m)^[^\n]*\r(?!\n)', '')
+    }
+    return $clean
+}
+
+function global:Format-ArsenikCliArgument {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyString()]
+        [string]$Value
+    )
+    if ([string]::IsNullOrEmpty($Value)) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $escaped = [regex]::Replace($Value, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return ('"' + $escaped + '"')
+}
+
+function global:Test-ArsenikUserPortablePackage {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [string]$PackageId
+    )
+    if ([string]::IsNullOrWhiteSpace($PackageId) -or [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        return $false
+    }
+    $userPkgRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    if (-not (Test-Path -LiteralPath $userPkgRoot -PathType Container)) {
+        return $false
+    }
+    $filter = $PackageId + '_*'
+    $userMatches = @(Get-ChildItem -LiteralPath $userPkgRoot -Filter $filter -Directory -ErrorAction SilentlyContinue)
+    if ($userMatches.Count -eq 0) {
+        return $false
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $machinePkgRoot = Join-Path $env:ProgramFiles 'WinGet\Packages'
+        if (Test-Path -LiteralPath $machinePkgRoot -PathType Container) {
+            $machineMatches = @(Get-ChildItem -LiteralPath $machinePkgRoot -Filter $filter -Directory -ErrorAction SilentlyContinue)
+            if ($machineMatches.Count -gt 0) {
+                return $false
+            }
+        }
+    }
+    return $true
+}
+
 function global:Get-ArsenikWingetUpgradeList {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
         [string]$WingetExe,
         [switch]$IncludeUnknown,
+        [string]$Source,
         [int]$TimeoutSeconds = 120
     )
 
     $scanArgs = @('upgrade', '--locale', 'en-US', '--accept-source-agreements')
+    if (-not [string]::IsNullOrWhiteSpace($Source)) { $scanArgs += @('--source', $Source) }
     if ($IncludeUnknown) { $scanArgs += '--include-unknown' }
 
     $scanProc = Invoke-ArsenikCliProcess -FilePath $WingetExe -ArgumentList $scanArgs -TimeoutSeconds $TimeoutSeconds
-    $lines = $scanProc.Output -split "`r?`n"
+    $cleanOutput = Remove-ArsenikAnsiAndSpinner -Text $scanProc.Output
+    $lines = $cleanOutput -split "`r?`n"
     $sepIdx = -1
     for ($i = 0; $i -lt $lines.Count; $i++) {
         if ($lines[$i] -match '^-{20,}') { $sepIdx = $i; break }
@@ -111,7 +178,8 @@ function global:Get-ArsenikWingetUpgradeList {
     $idx = 0
     foreach ($item in $rawItems) {
         $idx++
-        $reqAdmin = ($item.Id -in $adminPackages) -or ($item.Id -match 'Docker|VPN|Runtime|Oracle|Java|System|Driver|Postman|PowerToys')
+        $isUserPortable = Test-ArsenikUserPortablePackage -PackageId $item.Id
+        $reqAdmin = (-not $isUserPortable) -and (($item.Id -in $adminPackages) -or ($item.Id -match 'Docker|VPN|Runtime|Oracle|Java|System|Driver|Postman|PowerToys'))
         $hasConflict = $false
         if ($processHints.ContainsKey($item.Id)) {
             foreach ($procName in $processHints[$item.Id]) {
@@ -125,11 +193,12 @@ function global:Get-ArsenikWingetUpgradeList {
             Current         = $item.Current
             Available       = $item.Available
             RequiresAdmin   = $reqAdmin
+            IsUserPortable  = $isUserPortable
             RunningConflict = $hasConflict
         })
     }
 
-    return $packages
+    return ,$packages
 }
 Set-Alias -Name 'Get-ArsenikWingetUpgrades' -Value 'Get-ArsenikWingetUpgradeList' -Scope Global -ErrorAction SilentlyContinue
 
@@ -142,10 +211,21 @@ function global:Invoke-ArsenikWingetUpgrade {
         [PSCustomObject]$Package,
         [switch]$Silent,
         [switch]$Force,
+        [string]$Source,
+        [switch]$IsAdmin,
         [int]$TimeoutSeconds = 180
     )
 
+    $effectiveIsAdmin = if ($PSBoundParameters.ContainsKey('IsAdmin')) { [bool]$IsAdmin } else { [bool](Test-KaanProfileElevated -Quiet) }
+    $isUserPortable = if ($null -ne $Package.PSObject.Properties['IsUserPortable']) {
+        [bool]$Package.IsUserPortable
+    } else {
+        Test-ArsenikUserPortablePackage -PackageId ([string]$Package.Id)
+    }
+
+    # Note: Do NOT pass --scope user when de-elevated; non-elevated user context targets user-portable packages natively.
     $upArgs = @('upgrade', '--id', $Package.Id, '--exact', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    if (-not [string]::IsNullOrWhiteSpace($Source)) { $upArgs += @('--source', $Source) }
     if ($Silent) { $upArgs += '--silent' }
     if ($Force)  { $upArgs += '--force' }
 
@@ -154,23 +234,51 @@ function global:Invoke-ArsenikWingetUpgrade {
     $maxAttempts = 2
     $procRes = $null
     $isLock = $false
+    $deElevateTried = $false
+    $usedDeElevation = $false
+    $code = -1
+    $cleanLog = ''
+
+    $invokeRunner = {
+        param([bool]$UseDeElevated)
+        if ($UseDeElevated) {
+            return (Invoke-ArsenikDeElevatedCliProcess -FilePath $WingetExe -ArgumentList $upArgs -TimeoutSeconds $TimeoutSeconds)
+        }
+        return (Invoke-ArsenikCliProcess -FilePath $WingetExe -ArgumentList $upArgs -TimeoutSeconds $TimeoutSeconds)
+    }
 
     do {
         $attempt++
         if ($attempt -gt 1) {
             Start-Sleep -Seconds 2
         }
-        $procRes = Invoke-ArsenikCliProcess -FilePath $WingetExe -ArgumentList $upArgs -TimeoutSeconds $TimeoutSeconds
+        $runDeElevated = $deElevateTried -or ($effectiveIsAdmin -and $isUserPortable)
+        if ($runDeElevated) { $deElevateTried = $true }
+        $procRes = & $invokeRunner $runDeElevated
         $code = $procRes.ExitCode
-        $log = $procRes.CombinedLog
-        $isLock = (-not $procRes.TimedOut) -and ($code -eq -1978335164 -or $log -match '0x8A150044|another installation|\b1618\b')
+        $cleanLog = Remove-ArsenikAnsiAndSpinner -Text $procRes.CombinedLog
+
+        if ((-not $procRes.TimedOut) -and ($code -eq -1978335107 -or $cleanLog -match '(?i)0x8A15007D|ADMIN_CONTEXT_ACTION_PROHIBITED') -and $effectiveIsAdmin -and -not $deElevateTried) {
+            $deElevateTried = $true
+            $runDeElevated = $true
+            $procRes = & $invokeRunner $true
+            $code = $procRes.ExitCode
+            $cleanLog = Remove-ArsenikAnsiAndSpinner -Text $procRes.CombinedLog
+        }
+
+        if ($runDeElevated -and ($code -in @(0, 3010, -1978335189))) {
+            $usedDeElevation = $true
+        }
+
+        $isLock = (-not $procRes.TimedOut) -and ($code -eq -1978335164 -or $code -eq 1618 -or $cleanLog -match '(?i)0x8A150044|another installation|\b1618\b')
     } while ($isLock -and $attempt -lt $maxAttempts)
 
     $sw.Stop()
     $durationSec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
 
     $downloadMB = [double]0.0
-    foreach ($logLine in ($procRes.CombinedLog -split "`r?`n")) {
+    $sizeText = Remove-ArsenikAnsiAndSpinner -Text $procRes.CombinedLog -KeepCarriageReturnLines
+    foreach ($logLine in ($sizeText -split "`r`n|`r|`n")) {
         if ($logLine -match '(\d+(?:\.\d+)?)\s*(MB|KB|GB)') {
             $val = [double]$Matches[1]
             $unit = $Matches[2].ToUpperInvariant()
@@ -183,8 +291,6 @@ function global:Invoke-ArsenikWingetUpgrade {
         }
     }
 
-    $code = $procRes.ExitCode
-    $fullLog = $procRes.CombinedLog
     $rebootRequired = ($code -eq 3010)
 
     if ($procRes.TimedOut) {
@@ -198,15 +304,25 @@ function global:Invoke-ArsenikWingetUpgrade {
     } else {
         $isSuccess = $false
         $statusName = 'Basarisiz'
-        if ($isLock) {
+        if ($code -eq -1978335107 -or $cleanLog -match '(?i)0x8A15007D|ADMIN_CONTEXT_ACTION_PROHIBITED') {
+            $reason = 'Yonetici oturumunda kullanici-kapsamli (portable) paket guncellenemiyor; standart (Admin olmayan) terminalde calistirin (0x8A15007D)'
+        } elseif ($code -eq 1618 -or $cleanLog -match '\b1618\b') {
+            $reason = 'MSI yukleyici mesgul / baska kurulum suruyor (1618)'
+        } elseif ($isLock) {
             $reason = 'Kaynak kilitli / baska kurulum suruyor (0x8A150044)'
-        } elseif ($code -eq -2147024891 -or $fullLog -match '0x80070005|Access is denied|Erisim engellendi') {
+        } elseif ($code -eq -1978335231 -or $cleanLog -match '(?i)0x8A150001') {
+            $reason = 'WinGet dahili hatasi (0x8A150001)'
+        } elseif ($code -eq -1978335217 -or $cleanLog -match '(?i)0x8A15000F') {
+            $reason = 'Kaynak verisi eksik veya bulunamadi (0x8A15000F)'
+        } elseif ($code -eq -1978335138 -or $cleanLog -match '(?i)0x8A15005E') {
+            $reason = 'Kaynak veya sertifika uyusmazligi (0x8A15005E)'
+        } elseif ($code -eq -2147024891 -or $cleanLog -match '(?i)0x80070005|Access is denied|Erisim engellendi') {
             $reason = 'Yonetici yetkisi gerekiyor (0x80070005)'
-        } elseif ($fullLog -match 'running|close|calisiyor') {
+        } elseif ($cleanLog -match '(?i)running|close|calisiyor') {
             $reason = 'Uygulama arka planda calisiyor'
-        } elseif ($fullLog -match 'hash|checksum') {
+        } elseif ($cleanLog -match '(?i)hash|checksum') {
             $reason = 'Indirme karmasi (Hash) uyusmazligi'
-        } elseif ($fullLog -match 'pinned|sabitlenmis') {
+        } elseif ($cleanLog -match '(?i)pinned|sabitlenmis') {
             $reason = 'Paket sabitlenmis (Pinned)'
         } else {
             $reason = "Kurulum hatasi (Cikis kodu: $code)"
@@ -220,6 +336,8 @@ function global:Invoke-ArsenikWingetUpgrade {
         Available      = $Package.Available
         Success        = $isSuccess
         RebootRequired = $rebootRequired
+        DeElevated     = $usedDeElevation
+        ExitCode       = $code
         Status         = $statusName
         SizeMB         = $downloadMB
         DurationSec    = $durationSec
@@ -233,11 +351,11 @@ function global:guncelle {
         Akilli, dayanikli ve seffaf Winget/Sistem guncelleme motoru (Arsenik Engine v2).
     .DESCRIPTION
         Kullanilabilir guncellemeleri tarar, calisan surec cakismalarini ve admin gereksinimini
-        isaretler, her paketi izole sekilde gunceller (gecici kilitlerde otomatik 1 retry),
+        isaretler, her paketi izole sekilde gunceller (gecici kilitlerde otomatik 1 retry,
+        yonetici oturumunda kullanici-kapsamli paketler icin otomatik de-elevation),
         sonuclari TrueColor HUD olarak sunar ve update_history.jsonl dosyasina kaydeder.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
-    [OutputType([bool])]
     param(
         [Parameter(Position = 0)]
         [string]$Id,
@@ -249,12 +367,39 @@ function global:guncelle {
         [switch]$Force,
         [switch]$ListOnly,
         [switch]$Kapat,
-        [switch]$PassThru
+        [switch]$PassThru,
+        [string]$Source,
+        [switch]$RefreshSources,
+        [ValidateRange(30, 900)]
+        [int]$TimeoutSeconds = 180
     )
 
-    $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $DryRun
+    $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference -or $DryRun
     $t = $global:ArsenikTheme
     $runSw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    $newSummary = {
+        param(
+            [bool]$Ok = $true,
+            [int]$Tot = 0,
+            [int]$Succ = 0,
+            [int]$Fail = 0,
+            [double]$DlMB = 0.0,
+            [int]$DeElev = 0,
+            [string[]]$FailIds = @(),
+            [object[]]$ResList = @()
+        )
+        return [PSCustomObject]@{
+            Success         = $Ok
+            Total           = $Tot
+            Succeeded       = $Succ
+            Failed          = $Fail
+            DownloadedMB    = [math]::Round($DlMB, 2)
+            DeElevatedCount = $DeElev
+            FailedIds       = @($FailIds)
+            Results         = @($ResList)
+        }
+    }
 
     $executiveReport = [System.Collections.Generic.List[PSCustomObject]]::new()
     if ($Full) {
@@ -265,20 +410,27 @@ function global:guncelle {
     }
 
     $isAdmin = Test-KaanProfileElevated -Quiet
-    if (-not $isAdmin) {
-        Write-Host ("  {0} UYARI: Standart oturumda UAC isteyen paketler takilabilir. (Yonetici icin: yukselt guncelle)" -f (Format-ArsenikBadge -Text 'INFO' -Level 'Warn')) -ForegroundColor Yellow
-    }
 
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if (-not $winget) {
         Write-Host ("  {0} winget.exe bulunamadi. App Installer'i Microsoft Store'dan guncelleyin." -f (Format-ArsenikBadge -Text 'HATA' -Level 'Err'))
+        if ($PassThru) { return (& $newSummary -Ok $false) }
         return
     }
     $wingetExe = if (-not [string]::IsNullOrWhiteSpace([string]$winget.Source)) { [string]$winget.Source } else { [string]$winget.Name }
 
+    if ($RefreshSources) {
+        if ($isSimulation) {
+            Write-Host ("  {0} Kaynak yenileme (winget source update) simulasyon geregi atlandi." -f (Format-ArsenikBadge -Text 'SIM' -Level 'Sim'))
+        } else {
+            Write-Host "  * Winget kaynaklari yenileniyor (winget source update)..." -ForegroundColor Cyan
+            $null = Invoke-ArsenikCliProcess -FilePath $wingetExe -ArgumentList @('source', 'update') -TimeoutSeconds 60
+        }
+    }
+
     Write-Host "  * Winget guncellemeleri taraniyor..." -ForegroundColor Cyan
-    $scanTimeout = if ($isSimulation) { 8 } else { 120 }
-    $packages = Get-ArsenikWingetUpgradeList -WingetExe $wingetExe -IncludeUnknown:$IncludeUnknown -TimeoutSeconds $scanTimeout
+    $scanTimeout = if ($isSimulation) { 6 } else { [math]::Min($TimeoutSeconds, 120) }
+    $packages = @(Get-ArsenikWingetUpgradeList -WingetExe $wingetExe -IncludeUnknown:$IncludeUnknown -Source $Source -TimeoutSeconds $scanTimeout | ForEach-Object { $_ })
 
     if (-not [string]::IsNullOrWhiteSpace($Id)) {
         $idPattern = [System.Management.Automation.WildcardPattern]::new("*$Id*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
@@ -287,6 +439,7 @@ function global:guncelle {
         foreach ($e in $eslesen) { $packages.Add($e) | Out-Null }
         if ($packages.Count -eq 0) {
             Write-Host ("  {0} '{1}' ile eslesen guncellenebilir paket bulunamadi." -f (Format-ArsenikBadge -Text 'BOS' -Level 'Warn'), $Id)
+            if ($PassThru) { return (& $newSummary -Ok $true) }
             return
         }
     }
@@ -305,6 +458,7 @@ function global:guncelle {
     }
 
     $hasAdminPackage = $false
+    $hasUserPortablePackage = $false
     if ($packages.Count -eq 0) {
         Write-Host ("  {0} Guncellenecek yeni Winget paketi bulunamadi. Tum programlar guncel!" -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'))
         if ($Full) {
@@ -321,6 +475,7 @@ function global:guncelle {
                 Write-Host "  (Kapatmayi iptal etmek icin: 'iptalkapat')`n" -ForegroundColor DarkGray
                 shutdown.exe /s /t 60 /c "Guncelleme tamamlandi. Sistem guvenli sekilde kapatiliyor."
             }
+            if ($PassThru) { return (& $newSummary -Ok $true) }
             return
         }
     } else {
@@ -330,18 +485,25 @@ function global:guncelle {
 
         foreach ($p in $packages) {
             if ($p.RequiresAdmin) { $hasAdminPackage = $true }
+            if ($p.IsUserPortable) { $hasUserPortablePackage = $true }
             $pShort  = Format-ArsenikTruncate -Text $p.Name -MaxLength 28
             $idShort = Format-ArsenikTruncate -Text $p.Id -MaxLength 30
             $verStr  = Format-ArsenikTruncate -Text ("{0} -> {1}" -f $p.Current, $p.Available) -MaxLength 24
             $badge   = if ($p.RunningConflict) { Format-ArsenikBadge -Text 'ACIK/UAC' -Level 'Warn' }
                        elseif ($p.RequiresAdmin) { Format-ArsenikBadge -Text 'ADMIN' -Level 'Warn' }
+                       elseif ($p.IsUserPortable) { Format-ArsenikBadge -Text 'USER/PORTABLE' -Level 'OK' }
                        else { Format-ArsenikBadge -Text 'USER' -Level 'OK' }
             Write-Host ("  {0}{1,-3}{2} {3,-28} {4}{5,-30}{2} {6,-24} {7}" -f $t.Cyan, $p.Index, $t.Reset, $pShort, $t.Muted, $idShort, $verStr, $badge)
         }
         Write-Host ''
 
+        if (-not $isAdmin -and $hasAdminPackage) {
+            Write-Host ("  {0} UYARI: Standart oturumda UAC isteyen paketler takilabilir. (Yonetici icin: yukselt guncelle)" -f (Format-ArsenikBadge -Text 'INFO' -Level 'Warn')) -ForegroundColor Yellow
+        }
+
         if ($ListOnly) {
             Write-Host ("  {0} Paketler listelendi, kurulum yapilmadi." -f (Format-ArsenikBadge -Text 'LIST' -Level 'Info'))
+            if ($PassThru) { return (& $newSummary -Ok $true -Tot $packages.Count) }
             return
         }
 
@@ -358,6 +520,7 @@ function global:guncelle {
                     })
                 }
             } else {
+                if ($PassThru) { return (& $newSummary -Ok $true -Tot $packages.Count) }
                 return
             }
         }
@@ -366,6 +529,8 @@ function global:guncelle {
     $successCount = 0
     $failCount = 0
     $rebootCount = 0
+    $deElevatedCount = 0
+    $failedIds = [System.Collections.Generic.List[string]]::new()
     $totalDownloadedMB = [double]0.0
     $results = [System.Collections.Generic.List[PSCustomObject]]::new()
 
@@ -380,14 +545,21 @@ function global:guncelle {
 
             if ($secim -match '^[iI]') {
                 Write-Host "  [X] Guncelleme kullanici tarafindan iptal edildi." -ForegroundColor DarkGray
+                if ($PassThru) { return (& $newSummary -Ok $true) }
                 return
             } elseif ($secim -match '^[yY]') {
+                if ($hasUserPortablePackage) {
+                    Write-Host "  [!] UYARI: Bekleyen paketler arasinda kullanici-kapsamli (USER/PORTABLE) paketler var; yukseltilen oturumda otomatik de-elevate edilerek kurulacaktir." -ForegroundColor Yellow
+                }
                 Write-Host "  -> Yonetici yetkileriyle yeni PowerShell oturumu aciliyor..." -ForegroundColor Green
                 $upArgs = @()
                 if ($Id) { $upArgs += $Id }
                 if ($Full) { $upArgs += '-Full' }
                 if ($IncludeUnknown) { $upArgs += '-IncludeUnknown' }
+                if ($Source) { $upArgs += @('-Source', $Source) }
+                if ($RefreshSources) { $upArgs += '-RefreshSources' }
                 yukselt guncelle @upArgs
+                if ($PassThru) { return (& $newSummary -Ok $true) }
                 return
             } elseif ($secim -match '^[sS]') {
                 $targetInput = Read-Host "  Secilecek Paket Numaralari (1,3) veya ID/Isim"
@@ -405,6 +577,7 @@ function global:guncelle {
                         foreach ($f in $filt) { $packages.Add($f) | Out-Null }
                     } else {
                         Write-Host "  [!] Eslesen paket bulunamadi, islem iptal edildi." -ForegroundColor Yellow
+                        if ($PassThru) { return (& $newSummary -Ok $true) }
                         return
                     }
                 }
@@ -422,6 +595,7 @@ function global:guncelle {
                     $packages = $kept
                     if ($packages.Count -eq 0) {
                         Write-Host "  [!] Tum paketler haric tutuldu." -ForegroundColor DarkGray
+                        if ($PassThru) { return (& $newSummary -Ok $true) }
                         return
                     }
                 }
@@ -432,16 +606,19 @@ function global:guncelle {
         foreach ($pkg in $packages) {
             $pkgIndex++
             Write-Host ("  [{0}/{1}] Guncelleniyor: {2} ({3} -> {4})..." -f $pkgIndex, $packages.Count, $pkg.Name, $pkg.Current, $pkg.Available) -ForegroundColor Cyan
-            $res = Invoke-ArsenikWingetUpgrade -WingetExe $wingetExe -Package $pkg -Silent:$Silent -Force:$Force -TimeoutSeconds 180
+            $res = Invoke-ArsenikWingetUpgrade -WingetExe $wingetExe -Package $pkg -Silent:$Silent -Force:$Force -Source $Source -IsAdmin:$isAdmin -TimeoutSeconds $TimeoutSeconds
 
             if ($res.Success) {
                 $successCount++
                 $totalDownloadedMB += $res.SizeMB
                 if ($res.RebootRequired) { $rebootCount++ }
+                if ($res.DeElevated) { $deElevatedCount++ }
                 $sizeNote = if ($res.SizeMB -gt 0) { " | {0:N1} MB" -f $res.SizeMB } else { '' }
-                Write-Host ("     -> {0} {1}{2} ({3}s)" -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'), $res.Note, $sizeNote, $res.DurationSec)
+                $deNote = if ($res.DeElevated) { ' [DE-ELEVATED]' } else { '' }
+                Write-Host ("     -> {0} {1}{2}{3} ({4}s)" -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'), $res.Note, $deNote, $sizeNote, $res.DurationSec)
             } else {
                 $failCount++
+                $failedIds.Add([string]$pkg.Id)
                 Write-Host ("     -> {0} {1} ({2}s)" -f (Format-ArsenikBadge -Text 'HATA' -Level 'Warn'), $res.Note, $res.DurationSec)
             }
 
@@ -461,8 +638,8 @@ function global:guncelle {
 
     if ($Full) {
         Write-ArsenikSection -Title 'TIER 2/4 : GELISTIRICI & PAKET YONETICI CLI ARACLARI' -Accent 'Purple'
-        $cliRes = cliguncelle -WhatIf:$isSimulation -Silent:$Silent -Force:$Force
-        if ($cliRes) {
+        $cliRes = @(cliguncelle -WhatIf:$isSimulation -Silent:$Silent -Force:$Force)
+        if ($cliRes.Count -gt 0) {
             foreach ($c in $cliRes) {
                 $executiveReport.Add([PSCustomObject]@{
                     Tier       = '[Tier 2: CLI]'
@@ -527,7 +704,17 @@ function global:guncelle {
         Write-Host ("   {0,-17} {1,-22} {2,-13} {3,-24} {4}" -f 'Tier', 'Bilesen / Arac', 'Durum', 'Islem / Ayrinti', 'Teshis / Not') -ForegroundColor Gray
         Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 94)) -ForegroundColor DarkGray
         foreach ($item in $executiveReport) {
-            $lvl = switch ($item.Status) { 'Basarili' { 'OK' } 'Guncel' { 'OK' } 'Simulasyon' { 'Sim' } 'Atlandi' { 'Skip' } default { 'Warn' } }
+            $lvl = switch -Wildcard ($item.Status) {
+                'Basarili'       { 'OK' }
+                'Guncel'         { 'OK' }
+                'Simulasyon'     { 'Sim' }
+                'Atlandi'        { 'Skip' }
+                'Kismi*'         { 'Warn' }
+                'Tarama Siniri*' { 'Warn' }
+                'Kilitli*'       { 'Warn' }
+                '*Guncelleme*'   { 'Warn' }
+                default          { 'Warn' }
+            }
             $badge = Format-ArsenikBadge -Text $item.Status -Level $lvl
             Write-Host ("   {0,-17} {1,-22} {2} {3,-24} {4}" -f $item.Tier, (Format-ArsenikTruncate -Text $item.Component -MaxLength 22), $badge, (Format-ArsenikTruncate -Text $item.Action -MaxLength 24), (Format-ArsenikTruncate -Text $item.Diagnostic -MaxLength 28))
         }
@@ -537,6 +724,9 @@ function global:guncelle {
         Write-ArsenikSection -Title 'GUNCELLEME OZET RAPORU' -Accent 'Cyan'
         Write-ArsenikKV -Key 'Taranan Paket'   -Value ([string]$packages.Count) -ValueColor 'White'
         Write-ArsenikKV -Key 'Basarili'        -Value ([string]$successCount)   -ValueColor 'Green'
+        if ($deElevatedCount -gt 0) {
+            Write-ArsenikKV -Key 'De-Elevated' -Value ([string]$deElevatedCount) -ValueColor 'Cyan'
+        }
         Write-ArsenikKV -Key 'Basarisiz/Atla'  -Value ([string]$failCount)      -ValueColor $(if ($failCount -gt 0) { 'Amber' } else { 'Muted' })
         Write-ArsenikKV -Key 'Indirilen Veri'  -Value ("{0:N2} MB" -f $totalDownloadedMB) -ValueColor 'Cyan'
         Write-ArsenikKV -Key 'Toplam Sure'     -Value ("{0:N1} s" -f $runSw.Elapsed.TotalSeconds) -ValueColor 'Text'
@@ -561,13 +751,15 @@ function global:guncelle {
             if (-not [System.IO.Directory]::Exists($histDir)) { $null = New-Item -Path $histDir -ItemType Directory -Force }
             $histFile = Join-Path $histDir 'update_history.jsonl'
             $rec = [pscustomobject]@{
-                Timestamp    = (Get-Date).ToString('o')
-                Mode         = if ($Full) { 'Full' } else { 'Standard' }
-                Total        = $packages.Count
-                Succeeded    = $successCount
-                Failed       = $failCount
-                DownloadedMB = [math]::Round($totalDownloadedMB, 2)
-                DurationSec  = [math]::Round($runSw.Elapsed.TotalSeconds, 1)
+                Timestamp       = (Get-Date).ToString('o')
+                Mode            = if ($Full) { 'Full' } else { 'Standard' }
+                Total           = $packages.Count
+                Succeeded       = $successCount
+                Failed          = $failCount
+                DeElevatedCount = $deElevatedCount
+                FailedIds       = @($failedIds)
+                DownloadedMB    = [math]::Round($totalDownloadedMB, 2)
+                DurationSec     = [math]::Round($runSw.Elapsed.TotalSeconds, 1)
             } | ConvertTo-Json -Compress
             [System.IO.File]::AppendAllText($histFile, ($rec + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
         } catch { }
@@ -583,14 +775,7 @@ function global:guncelle {
     }
 
     if ($PassThru) {
-        return [PSCustomObject]@{
-            Success      = ($failCount -eq 0)
-            Total        = $packages.Count
-            Succeeded    = $successCount
-            Failed       = $failCount
-            DownloadedMB = [math]::Round($totalDownloadedMB, 2)
-            Results      = $results
-        }
+        return (& $newSummary -Ok ($failCount -eq 0) -Tot $packages.Count -Succ $successCount -Fail $failCount -DlMB $totalDownloadedMB -DeElev $deElevatedCount -FailIds @($failedIds) -ResList @($results))
     }
 }
 
@@ -604,7 +789,12 @@ function global:guncelle-tam {
         [switch]$DryRun,
         [switch]$Force,
         [switch]$ListOnly,
-        [switch]$Kapat
+        [switch]$Kapat,
+        [switch]$PassThru,
+        [string]$Source,
+        [switch]$RefreshSources,
+        [ValidateRange(30, 900)]
+        [int]$TimeoutSeconds = 180
     )
     $params = @{}
     foreach ($k in $PSBoundParameters.Keys) { $params[$k] = $PSBoundParameters[$k] }
@@ -623,7 +813,12 @@ function global:guncelle-sistem {
         [switch]$DryRun,
         [switch]$Force,
         [switch]$ListOnly,
-        [switch]$Kapat
+        [switch]$Kapat,
+        [switch]$PassThru,
+        [string]$Source,
+        [switch]$RefreshSources,
+        [ValidateRange(30, 900)]
+        [int]$TimeoutSeconds = 180
     )
     $params = @{}
     foreach ($k in $PSBoundParameters.Keys) { $params[$k] = $PSBoundParameters[$k] }
@@ -645,7 +840,7 @@ function global:Invoke-ArsenikCliProcess {
     )
     $pinfo = New-Object System.Diagnostics.ProcessStartInfo
     $pinfo.FileName = $FilePath
-    $pinfo.Arguments = (($ArgumentList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' ')
+    $pinfo.Arguments = (($ArgumentList | ForEach-Object { Format-ArsenikCliArgument -Value $_ }) -join ' ')
     $pinfo.RedirectStandardOutput = $true
     $pinfo.RedirectStandardError = $true
     $pinfo.UseShellExecute = $false
@@ -665,28 +860,431 @@ function global:Invoke-ArsenikCliProcess {
 
         if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
             $timedOut = $true
-            try { $proc.Kill() } catch { }
+            try {
+                & taskkill.exe /T /F /PID $proc.Id 2>$null | Out-Null
+            } catch { }
+            try {
+                if (-not $proc.HasExited) { $proc.Kill() }
+            } catch { }
         } else {
             $exitCode = $proc.ExitCode
         }
 
-        $outText = try { $outTask.GetAwaiter().GetResult() } catch { '' }
-        $errText = try { $errTask.GetAwaiter().GetResult() } catch { '' }
+        if ($timedOut) {
+            $outText = try { if ($outTask.Wait(400)) { $outTask.Result } else { '' } } catch { '' }
+            $errText = try { if ($errTask.Wait(400)) { $errTask.Result } else { '' } } catch { '' }
+        } else {
+            $outText = try { $outTask.GetAwaiter().GetResult() } catch { '' }
+            $errText = try { $errTask.GetAwaiter().GetResult() } catch { '' }
+        }
     } finally {
         if ($proc) { $proc.Dispose() }
     }
 
     $combinedLog = ($outText + "`n" + $errText).Trim()
+    $cleanDiagLog = Remove-ArsenikAnsiAndSpinner -Text $combinedLog
 
     $diag = 'Basarili'
     if ($timedOut) {
         $diag = "Network / API Timeout (Surec ${TimeoutSeconds}s icinde tamamlanamadi)"
     } elseif ($exitCode -ne 0) {
-        if ($combinedLog -match '(?i)EACCES|EPERM|Access is denied|PermissionError|requires administrative|yetki' -or $exitCode -in @(5, 740)) {
+        if ($cleanDiagLog -match '(?i)EACCES|EPERM|Access is denied|PermissionError|requires administrative|yetki' -or $exitCode -in @(5, 740)) {
             $diag = 'Elevation Required (UAC)'
-        } elseif ($combinedLog -match '(?i)EBUSY|used by another process|locked|kilitli|in use') {
+        } elseif ($cleanDiagLog -match '(?i)EBUSY|used by another process|os error 32|locked|kilitli|in use') {
             $diag = 'Process Locked / In Use'
-        } elseif ($combinedLog -match '(?i)ETIMEDOUT|ECONNREFUSED|timeout|timed out|Connection reset|WebException') {
+        } elseif ($cleanDiagLog -match '(?i)ETIMEDOUT|ECONNREFUSED|timeout|timed out|Connection reset|WebException') {
+            $diag = 'Network / API Timeout'
+        } else {
+            $diag = "Exit Code: $exitCode"
+        }
+    }
+
+    return [PSCustomObject]@{
+        ExitCode    = $exitCode
+        TimedOut    = $timedOut
+        Output      = $outText
+        Error       = $errText
+        CombinedLog = $combinedLog
+        Diagnostic  = $diag
+    }
+}
+
+function global:Invoke-ArsenikDeElevatedCliProcess {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [int]$TimeoutSeconds = 180
+    )
+
+    $runId = [Guid]::NewGuid().ToString('N')
+    $tempRoot = if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
+    $cmdFile  = Join-Path $tempRoot "arsenik_de_${runId}.cmd"
+    $outFile  = Join-Path $tempRoot "arsenik_de_${runId}.out"
+    $errFile  = Join-Path $tempRoot "arsenik_de_${runId}.err"
+    $doneTmp  = Join-Path $tempRoot "arsenik_de_${runId}.done.tmp"
+    $doneFile = Join-Path $tempRoot "arsenik_de_${runId}.done"
+
+    $escapeBatchArg = {
+        param([string]$Val)
+        $crt = Format-ArsenikCliArgument -Value $Val
+        if ($crt -notmatch '^"' -and $crt -match '[&|<>^()%!]') {
+            $crt = '"' + $crt + '"'
+        }
+        return $crt.Replace('%', '%%')
+    }
+
+    $hasComplexQuotes = $false
+    foreach ($a in @($ArgumentList)) {
+        if ($null -ne $a -and ($a.Contains('"') -or $a.Contains("`n") -or $a.Contains("`r"))) {
+            $hasComplexQuotes = $true
+            break
+        }
+    }
+
+    if ($hasComplexQuotes) {
+        $psHost = (Get-Process -Id $PID).Path
+        if (-not $psHost -or [System.IO.Path]::GetFileName($psHost) -notin @('pwsh.exe', 'powershell.exe')) {
+            $psHost = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
+        }
+        $payloadObj = [PSCustomObject]@{ FilePath = $FilePath; ArgumentList = @($ArgumentList) } | ConvertTo-Json -Compress -Depth 4
+        $payloadB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payloadObj))
+        $psScript = '$p = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''' + $payloadB64 + ''')) | ConvertFrom-Json; $a = @($p.ArgumentList); & $p.FilePath @a; exit $LASTEXITCODE'
+        $encCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($psScript))
+        $invLine = ('"{0}" -NoLogo -NoProfile -NonInteractive -EncodedCommand {1}' -f $psHost.Replace('%', '%%'), $encCmd)
+    } else {
+        $exePart = & $escapeBatchArg $FilePath
+        $argParts = @($ArgumentList | ForEach-Object { & $escapeBatchArg ([string]$_) })
+        $invLine = if ($argParts.Count -gt 0) { $exePart + ' ' + ($argParts -join ' ') } else { $exePart }
+    }
+
+    $outEsc = $outFile.Replace('%', '%%')
+    $errEsc = $errFile.Replace('%', '%%')
+    $doneTmpEsc = $doneTmp.Replace('%', '%%')
+    $doneEsc = $doneFile.Replace('%', '%%')
+
+    $cmdLines = @(
+        '@echo off'
+        'setlocal DisableDelayedExpansion'
+        'chcp 65001 >nul'
+        ('{0} > "{1}" 2> "{2}"' -f $invLine, $outEsc, $errEsc)
+        ('(echo %ERRORLEVEL%)> "{0}"' -f $doneTmpEsc)
+        ('move /y "{0}" "{1}" >nul' -f $doneTmpEsc, $doneEsc)
+    )
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllText($cmdFile, (($cmdLines -join "`r`n") + "`r`n"), $utf8NoBom)
+
+    if (-not ('ArsenikDeElevateTokenLauncher' -as [type])) {
+        $deElevTypeDef = @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+public static class ArsenikDeElevateTokenLauncher {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STARTUPINFO {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes, int ImpersonationLevel, int TokenType, out IntPtr phNewToken);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateProcessWithTokenW(IntPtr hToken, int dwLogonFlags, string lpApplicationName, string lpCommandLine, int dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    public static int StartWithExplorerToken(string commandLine) {
+        Process[] procs = Process.GetProcessesByName("explorer");
+        if (procs == null || procs.Length == 0) {
+            throw new InvalidOperationException("No active explorer.exe process found.");
+        }
+        int mySession = Process.GetCurrentProcess().SessionId;
+        Process exp = null;
+        foreach (Process p in procs) {
+            if (p.SessionId == mySession) {
+                exp = p;
+                break;
+            }
+        }
+        if (exp == null) exp = procs[0];
+
+        IntPtr hProc = IntPtr.Zero;
+        IntPtr hTok = IntPtr.Zero;
+        IntPtr hDup = IntPtr.Zero;
+        PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+        try {
+            hProc = OpenProcess(0x0400, false, exp.Id); // PROCESS_QUERY_INFORMATION
+            if (hProc == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if (!OpenProcessToken(hProc, 0x0002, out hTok)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); // TOKEN_DUPLICATE
+            if (!DuplicateTokenEx(hTok, 0x018B, IntPtr.Zero, 2, 1, out hDup)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); // TOKEN_QUERY|TOKEN_DUPLICATE|TOKEN_ASSIGN_PRIMARY|TOKEN_ADJUST_DEFAULT|TOKEN_ADJUST_SESSIONID
+            STARTUPINFO si = new STARTUPINFO();
+            si.cb = Marshal.SizeOf(si);
+            if (!CreateProcessWithTokenW(hDup, 0, null, commandLine, 0x08000000, IntPtr.Zero, null, ref si, out pi)) { // CREATE_NO_WINDOW
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return pi.dwProcessId;
+        } finally {
+            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            if (hDup != IntPtr.Zero) CloseHandle(hDup);
+            if (hTok != IntPtr.Zero) CloseHandle(hTok);
+            if (hProc != IntPtr.Zero) CloseHandle(hProc);
+        }
+    }
+}
+'@
+        Add-Type -TypeDefinition $deElevTypeDef -ErrorAction Stop
+    }
+
+    $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    if (-not (Test-Path -LiteralPath $cmdExe -PathType Leaf)) {
+        $cc = Get-Command cmd.exe -ErrorAction SilentlyContinue
+        $cmdExe = if ($cc -and $cc.Source) { $cc.Source } else { 'cmd.exe' }
+    }
+    $explorerCmdLine = if ($cmdFile.Contains(' ')) {
+        '"{0}" /d /c ""{1}""' -f $cmdExe, $cmdFile
+    } else {
+        '"{0}" /d /c "{1}"' -f $cmdExe, $cmdFile
+    }
+
+    $proc = $null
+    $launchedPid = 0
+    $usedExplorerToken = $false
+    $timedOut = $false
+    $exitCode = -1
+    $outText = ''
+    $errText = ''
+    $runasFailedEarly = $false
+    $runasOut = ''
+    $runasErr = ''
+
+    $readTextSafe = {
+        param([string]$Path)
+        if (-not [System.IO.File]::Exists($Path)) { return '' }
+        for ($r = 0; $r -lt 6; $r++) {
+            try {
+                $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try {
+                    $sr = [System.IO.StreamReader]::new($fs, $utf8NoBom, $true)
+                    try {
+                        return $sr.ReadToEnd()
+                    } finally {
+                        $sr.Dispose()
+                    }
+                } finally {
+                    $fs.Dispose()
+                }
+            } catch {
+                Start-Sleep -Milliseconds 35
+            }
+        }
+        return ''
+    }
+
+    try {
+        try {
+            $launchedPid = [ArsenikDeElevateTokenLauncher]::StartWithExplorerToken($explorerCmdLine)
+            if ($launchedPid -gt 0) {
+                $usedExplorerToken = $true
+            }
+        } catch {
+            $launchedPid = 0
+            $usedExplorerToken = $false
+        }
+
+        if ($usedExplorerToken) {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $expExitedAtMs = [double]-1.0
+            $doneFound = $false
+
+            while ($sw.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+                if ([System.IO.File]::Exists($doneFile)) {
+                    $doneFound = $true
+                    break
+                }
+                $childAlive = $false
+                try {
+                    $null = Get-Process -Id $launchedPid -ErrorAction Stop
+                    $childAlive = $true
+                } catch {
+                    $childAlive = $false
+                }
+                if (-not $childAlive) {
+                    if ($expExitedAtMs -lt 0) {
+                        $expExitedAtMs = $sw.Elapsed.TotalMilliseconds
+                    } elseif (($sw.Elapsed.TotalMilliseconds - $expExitedAtMs) -ge 500) {
+                        break
+                    }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+
+            if (-not $doneFound -and [System.IO.File]::Exists($doneFile)) {
+                $doneFound = $true
+            }
+
+            if ($doneFound) {
+                $rawDone = & $readTextSafe $doneFile
+                [int]$parsedCode = -1
+                if (-not [int]::TryParse($rawDone.Trim(), [ref]$parsedCode)) {
+                    $parsedCode = -1
+                }
+                $exitCode = $parsedCode
+                $outText = & $readTextSafe $outFile
+                $errText = & $readTextSafe $errFile
+            } else {
+                $childStillRunning = $false
+                try {
+                    $null = Get-Process -Id $launchedPid -ErrorAction Stop
+                    $childStillRunning = $true
+                } catch { }
+                if ($childStillRunning -or $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                    $timedOut = $true
+                    try { & taskkill.exe /T /F /PID $launchedPid 2>$null | Out-Null } catch { }
+                    try {
+                        $cimProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                            $_.CommandLine -and $_.CommandLine.IndexOf($runId, [StringComparison]::OrdinalIgnoreCase) -ge 0
+                        })
+                        foreach ($cp in $cimProcs) {
+                            try {
+                                & taskkill.exe /T /F /PID $cp.ProcessId 2>$null | Out-Null
+                            } catch {
+                                try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+                            }
+                        }
+                    } catch { }
+                } else {
+                    $runasFailedEarly = $true
+                    $exitCode = -1
+                }
+                $outText = & $readTextSafe $outFile
+                $errText = & $readTextSafe $errFile
+            }
+        } else {
+            $runasCmd = Join-Path $env:SystemRoot 'System32\runas.exe'
+            if (-not (Test-Path -LiteralPath $runasCmd -PathType Leaf)) {
+                $rc = Get-Command runas.exe -ErrorAction SilentlyContinue
+                $runasCmd = if ($rc -and $rc.Source) { $rc.Source } else { 'runas.exe' }
+            }
+
+            $pinfo = New-Object System.Diagnostics.ProcessStartInfo
+            $pinfo.FileName = $runasCmd
+            $pinfo.Arguments = ('/trustlevel:0x20000 "cmd.exe /c \"{0}\""' -f $cmdFile)
+            $pinfo.RedirectStandardOutput = $true
+            $pinfo.RedirectStandardError = $true
+            $pinfo.UseShellExecute = $false
+            $pinfo.CreateNoWindow = $true
+            $pinfo.StandardOutputEncoding = $utf8NoBom
+            $pinfo.StandardErrorEncoding = $utf8NoBom
+
+            $proc = [System.Diagnostics.Process]::Start($pinfo)
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $runasNonZeroAtMs = [double]-1.0
+            $doneFound = $false
+
+            while ($sw.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+                if ([System.IO.File]::Exists($doneFile)) {
+                    $doneFound = $true
+                    break
+                }
+                if ($proc.HasExited -and $proc.ExitCode -ne 0) {
+                    if ($runasNonZeroAtMs -lt 0) {
+                        $runasNonZeroAtMs = $sw.Elapsed.TotalMilliseconds
+                    } elseif (($sw.Elapsed.TotalMilliseconds - $runasNonZeroAtMs) -ge 500) {
+                        $runasFailedEarly = $true
+                        break
+                    }
+                }
+                Start-Sleep -Milliseconds 50
+            }
+
+            if (-not $doneFound -and -not $runasFailedEarly) {
+                if ([System.IO.File]::Exists($doneFile)) {
+                    $doneFound = $true
+                } elseif ($proc.HasExited -and $proc.ExitCode -ne 0) {
+                    $runasFailedEarly = $true
+                }
+            }
+
+            $runasOut = try { if ($proc.HasExited) { $outTask.GetAwaiter().GetResult() } else { '' } } catch { '' }
+            $runasErr = try { if ($proc.HasExited) { $errTask.GetAwaiter().GetResult() } else { '' } } catch { '' }
+
+            if ($doneFound) {
+                $rawDone = & $readTextSafe $doneFile
+                [int]$parsedCode = -1
+                if (-not [int]::TryParse($rawDone.Trim(), [ref]$parsedCode)) {
+                    $parsedCode = -1
+                }
+                $exitCode = $parsedCode
+                $outText = & $readTextSafe $outFile
+                $errText = & $readTextSafe $errFile
+            } elseif ($runasFailedEarly) {
+                $exitCode = $proc.ExitCode
+                $outText = $runasOut
+                $errText = $runasErr
+            } else {
+                $timedOut = $true
+                try {
+                    $cimProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+                        $_.CommandLine -and $_.CommandLine.IndexOf($runId, [StringComparison]::OrdinalIgnoreCase) -ge 0
+                    })
+                    foreach ($cp in $cimProcs) {
+                        try {
+                            & taskkill.exe /T /F /PID $cp.ProcessId 2>$null | Out-Null
+                        } catch {
+                            try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+                        }
+                    }
+                } catch { }
+                if (-not $proc.HasExited) {
+                    try { $proc.Kill() } catch { }
+                }
+                $outText = & $readTextSafe $outFile
+                $errText = & $readTextSafe $errFile
+            }
+        }
+    } finally {
+        if ($proc) { $proc.Dispose() }
+        foreach ($tf in @($cmdFile, $outFile, $errFile, $doneTmp, $doneFile)) {
+            if ([System.IO.File]::Exists($tf)) {
+                Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    $combinedLog = ($outText + "`n" + $errText).Trim()
+    $cleanDiagLog = Remove-ArsenikAnsiAndSpinner -Text $combinedLog
+
+    $diag = 'Basarili'
+    if ($timedOut) {
+        $diag = "Network / API Timeout (De-elevated surec ${TimeoutSeconds}s icinde tamamlanamadi)"
+    } elseif ($runasFailedEarly) {
+        $diag = "De-elevation (runas.exe) basarisiz (Exit Code: $exitCode)"
+    } elseif ($exitCode -ne 0) {
+        if ($cleanDiagLog -match '(?i)EACCES|EPERM|Access is denied|PermissionError|requires administrative|yetki' -or $exitCode -in @(5, 740)) {
+            $diag = 'Elevation Required (UAC)'
+        } elseif ($cleanDiagLog -match '(?i)EBUSY|used by another process|os error 32|locked|kilitli|in use') {
+            $diag = 'Process Locked / In Use'
+        } elseif ($cleanDiagLog -match '(?i)ETIMEDOUT|ECONNREFUSED|timeout|timed out|Connection reset|WebException') {
             $diag = 'Network / API Timeout'
         } else {
             $diag = "Exit Code: $exitCode"
@@ -711,20 +1309,50 @@ function global:cliguncelle {
     .SYNOPSIS
         CLI ve gelistirici paket yoneticilerini otomatik tarayip guncelleyen dayanikli motor.
     .DESCRIPTION
-        npm (-g), pip/pipx, cargo, dotnet tool, uv, scoop, choco, gh extension gibi CLI araclarini
-        otomatik tespit eder; kilitli, yetki isteyen veya ag hatasi veren araclarda sureci kesmeden
-        180s zaman asimi korumasiyla gunceller ve detayli teshis raporu sunar.
+        npm (-g), pip/pipx, cargo, dotnet tool, uv, scoop, choco, gh extension, pnpm, bun
+        ve opsiyonel PowerShell modullerini otomatik tespit eder; kilitli, yetki isteyen veya
+        ag hatasi veren araclarda sureci kesmeden zaman asimi korumasiyla gunceller ve teshis raporu sunar.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
     [OutputType([PSCustomObject[]])]
     param(
         [switch]$DryRun,
         [switch]$Silent,
-        [switch]$Force
+        [switch]$Force,
+        [switch]$IncludePipPackages,
+        [switch]$IncludeModules,
+        [string[]]$Tool = @(),
+        [string[]]$Exclude = @()
     )
 
     $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference -or $DryRun
     if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('CLI Araclari', 'Guncelle') }
+
+    $shouldRunTool = {
+        param([string[]]$Keys)
+        if ($Tool -and $Tool.Count -gt 0) {
+            $matchedInclude = $false
+            foreach ($tItem in $Tool) {
+                if ([string]::IsNullOrWhiteSpace($tItem)) { continue }
+                $pat = [System.Management.Automation.WildcardPattern]::new($tItem.Trim(), [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
+                foreach ($k in $Keys) {
+                    if ($pat.IsMatch($k)) { $matchedInclude = $true; break }
+                }
+                if ($matchedInclude) { break }
+            }
+            if (-not $matchedInclude) { return $false }
+        }
+        if ($Exclude -and $Exclude.Count -gt 0) {
+            foreach ($eItem in $Exclude) {
+                if ([string]::IsNullOrWhiteSpace($eItem)) { continue }
+                $pat = [System.Management.Automation.WildcardPattern]::new($eItem.Trim(), [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
+                foreach ($k in $Keys) {
+                    if ($pat.IsMatch($k)) { return $false }
+                }
+            }
+        }
+        return $true
+    }
 
     if (-not $Silent) {
         Write-Host "`n  ==========================================================================" -ForegroundColor Cyan
@@ -737,365 +1365,713 @@ function global:cliguncelle {
 
     $cliResults = [System.Collections.Generic.List[PSCustomObject]]::new()
 
+    # Pre-resolve uv & pip & python.exe so pip DryRun can leverage uv pip list --outdated
+    $pipCmd = Get-Command pip.exe, pip -ErrorAction SilentlyContinue | Select-Object -First 1
+    $pipExe = if ($pipCmd) { $pipCmd.Source } else { $null }
+    $resolvedPython = $null
+    if ($pipExe) {
+        $pipScriptsDir = Split-Path -Path $pipExe -Parent
+        $pyRoot = if ($pipScriptsDir) { Split-Path -Path $pipScriptsDir -Parent } else { $null }
+        if ($pyRoot) {
+            $candPy = Join-Path $pyRoot 'python.exe'
+            if (Test-Path -LiteralPath $candPy -PathType Leaf) { $resolvedPython = $candPy }
+        }
+    }
+    if (-not $resolvedPython) {
+        $pyCmd = Get-Command python.exe -ErrorAction SilentlyContinue | Where-Object { $_.Source -and $_.Source -notmatch 'WindowsApps\\python\.exe$' } | Select-Object -First 1
+        if ($pyCmd) { $resolvedPython = $pyCmd.Source }
+    }
+    $uvCmd = Get-Command uv.exe, uv -ErrorAction SilentlyContinue | Select-Object -First 1
+    $uvExe = if ($uvCmd) { $uvCmd.Source } else { $null }
+
     # 1. NPM (Global)
-    $npmCmd = Get-Command npm.cmd, npm.exe, npm -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($npmCmd) {
-        if (-not $Silent) { Write-Host "  [1/10] npm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
-        $npmExe = $npmCmd.Source
-        if ($isSimulation) {
-            $scanProc = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList @('-g', 'outdated', '--json') -TimeoutSeconds 3
-            $outdatedCount = 0
-            if ($scanProc.Output -and $scanProc.Output.Trim().StartsWith('{')) {
-                try {
-                    $json = $scanProc.Output | ConvertFrom-Json
-                    if ($json) { $outdatedCount = @($json.PSObject.Properties).Count }
-                } catch { }
+    if (& $shouldRunTool @('npm', 'npm (-g)')) {
+        $npmCmd = Get-Command npm.cmd, npm.exe, npm -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($npmCmd) {
+            if (-not $Silent) { Write-Host "  [1/10] npm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
+            $npmExe = $npmCmd.Source
+            $getNpmFiltered = {
+                param([int]$TimeoutSec)
+                $lsProc = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList @('ls', '-g', '--depth=0', '--json') -TimeoutSeconds $TimeoutSec
+                $validList = [System.Collections.Generic.List[string]]::new()
+                $skippedCount = 0
+                $cleanLsOut = Remove-ArsenikAnsiAndSpinner -Text $lsProc.Output
+                if (-not [string]::IsNullOrWhiteSpace($cleanLsOut)) {
+                    $braceIdx = $cleanLsOut.IndexOf('{')
+                    if ($braceIdx -ge 0) {
+                        try {
+                            $lsJson = $cleanLsOut.Substring($braceIdx) | ConvertFrom-Json
+                            if ($lsJson -and $null -ne $lsJson.dependencies) {
+                                foreach ($prop in $lsJson.dependencies.PSObject.Properties) {
+                                    $dep = $prop.Value
+                                    $isExtraneous = ($null -ne $dep) -and ($null -ne $dep.PSObject.Properties['extraneous']) -and ([bool]$dep.extraneous -eq $true)
+                                    $hasBadResolved = ($null -ne $dep) -and ($null -ne $dep.PSObject.Properties['resolved']) -and ([string]$dep.resolved -match '^(?i)(file:|git\+|http)')
+                                    $verStr = if (($null -ne $dep) -and ($null -ne $dep.PSObject.Properties['version'])) { [string]$dep.version } else { '' }
+                                    $hasValidSemver = (-not [string]::IsNullOrWhiteSpace($verStr)) -and ($verStr -match '^\d+\.\d+\.\d+')
+                                    if ($null -eq $dep -or $isExtraneous -or $hasBadResolved -or -not $hasValidSemver) {
+                                        $skippedCount++
+                                    } else {
+                                        $validList.Add([string]$prop.Name)
+                                    }
+                                }
+                            }
+                        } catch { }
+                    }
+                }
+                return [PSCustomObject]@{ Valid = $validList; Skipped = $skippedCount }
             }
-            $status = if ($outdatedCount -gt 0) { "Guncelleme Var ($outdatedCount paket)" } else { "Guncel" }
-            if (-not $Silent) { Write-Host "     -> npm: $status" -ForegroundColor $(if ($outdatedCount -gt 0) { 'Yellow' } else { 'Green' }) }
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'npm (-g)'
-                Status     = if ($outdatedCount -gt 0) { 'Guncelleme Var' } else { 'Guncel' }
-                Action     = "npm -g outdated ($outdatedCount paket)"
-                Diagnostic = 'Basarili'
-            })
+
+            if ($isSimulation) {
+                $scanProc = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList @('-g', 'outdated', '--json') -TimeoutSeconds 4
+                $cleanOut = Remove-ArsenikAnsiAndSpinner -Text $scanProc.Output
+                $cleanLog = Remove-ArsenikAnsiAndSpinner -Text $scanProc.CombinedLog
+                $outdatedCount = 0
+                $hasRegistryErr = $false
+                if ($cleanOut -and $cleanOut.Trim().StartsWith('{')) {
+                    try {
+                        $json = $cleanOut | ConvertFrom-Json
+                        if ($json) {
+                            if ($null -ne $json.PSObject.Properties['error']) {
+                                $hasRegistryErr = $true
+                            } else {
+                                $outdatedCount = @($json.PSObject.Properties).Count
+                            }
+                        }
+                    } catch { }
+                }
+                if ($cleanLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME') {
+                    $hasRegistryErr = $true
+                }
+
+                if ($scanProc.TimedOut) {
+                    $rowStatus = 'Tarama Siniri (4s)'
+                    $rowAction = 'npm -g outdated (4s siniri)'
+                    $rowDiag   = 'Tarama Siniri (4s)'
+                } elseif ($hasRegistryErr) {
+                    $lsInfo = & $getNpmFiltered 3
+                    $rowStatus = 'Kismi Tarama'
+                    $rowAction = "npm ls -g ($($lsInfo.Valid.Count) gecerli, $($lsInfo.Skipped) dislandi)"
+                    $rowDiag   = 'Kismi Tarama (ENOVERSIONS / kisitli paket)'
+                } elseif ($outdatedCount -gt 0) {
+                    $rowStatus = 'Guncelleme Var'
+                    $rowAction = "npm -g outdated ($outdatedCount paket)"
+                    $rowDiag   = 'Basarili'
+                } else {
+                    $rowStatus = 'Guncel'
+                    $rowAction = 'npm -g outdated (0 paket)'
+                    $rowDiag   = 'Basarili'
+                }
+                if (-not $Silent) { Write-Host "     -> npm: $rowStatus" -ForegroundColor $(if ($rowStatus -eq 'Guncel') { 'Green' } else { 'Yellow' }) }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'npm (-g)'
+                    Status     = $rowStatus
+                    Action     = $rowAction
+                    Diagnostic = $rowDiag
+                })
+            } else {
+                $lsInfo = & $getNpmFiltered 15
+                $validNpmPkgs = @($lsInfo.Valid)
+                $skippedLocalInvalid = $lsInfo.Skipped
+                if (-not $Silent) { Write-Host "     -> npm paketleri guncelleniyor (npm update -g)..." -ForegroundColor Yellow }
+
+                if ($validNpmPkgs.Count -eq 0) {
+                    $upArgs = @('update', '-g')
+                    if ($Force) { $upArgs += '--force' }
+                    $procRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $upArgs -TimeoutSeconds 90
+                    $isOk = ($procRes.ExitCode -eq 0)
+                    $diagMsg = if ($isOk -and $skippedLocalInvalid -gt 0) { "Basarili ($skippedLocalInvalid yerel/surumsuz atlandi)" } else { $procRes.Diagnostic }
+                    if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] npm paketleri guncellendi." } else { "[!] npm: $diagMsg" })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'npm (-g)'
+                        Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                        Action     = 'npm update -g'
+                        Diagnostic = $diagMsg
+                    })
+                } else {
+                    $npmState = @{
+                        Ok           = 0
+                        Unresolvable = 0
+                        Locked       = 0
+                        HardFail     = 0
+                        LockedNames  = [System.Collections.Generic.List[string]]::new()
+                        FailedNames  = [System.Collections.Generic.List[string]]::new()
+                    }
+
+                    $runNpmBatch = {
+                        param([string[]]$Batch)
+                        if (-not $Batch -or $Batch.Count -eq 0) { return }
+                        $bArgs = @('update', '-g') + $Batch
+                        if ($Force) { $bArgs += '--force' }
+                        $bRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $bArgs -TimeoutSeconds 90
+                        $bLog = Remove-ArsenikAnsiAndSpinner -Text $bRes.CombinedLog
+
+                        if ($bRes.ExitCode -eq 0) {
+                            $npmState.Ok += $Batch.Count
+                            return
+                        }
+
+                        if ($Batch.Count -gt 1 -and (-not $bRes.TimedOut) -and ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|EBUSY|EPERM|ENOTEMPTY|EACCES')) {
+                            $mid = [int][math]::Floor($Batch.Count / 2)
+                            $left  = @($Batch[0..($mid - 1)])
+                            $right = @($Batch[$mid..($Batch.Count - 1)])
+                            & $runNpmBatch -Batch $left
+                            & $runNpmBatch -Batch $right
+                            return
+                        }
+
+                        if ($Batch.Count -eq 1) {
+                            $pkgOne = $Batch[0]
+                            if ((-not $bRes.TimedOut) -and ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME')) {
+                                $npmState.Unresolvable++
+                            } elseif ((-not $bRes.TimedOut) -and ($bLog -match '(?i)EBUSY|EPERM|ENOTEMPTY|EACCES')) {
+                                $npmState.Locked++
+                                $npmState.LockedNames.Add($pkgOne)
+                            } else {
+                                $npmState.HardFail++
+                                $npmState.FailedNames.Add($pkgOne)
+                            }
+                            return
+                        }
+
+                        $npmState.HardFail += $Batch.Count
+                    }
+
+                    & $runNpmBatch -Batch $validNpmPkgs
+
+                    $totalSkipped = $skippedLocalInvalid + $npmState.Unresolvable
+                    if ($npmState.HardFail -gt 0) {
+                        $npmStatus = 'Basarisiz'
+                        $npmAction = 'npm update -g (izole)'
+                        $npmDiag   = "Kismi hata ($($npmState.Ok) guncel, $($npmState.HardFail) basarisiz, $($npmState.Locked) kilitli, $totalSkipped atlandi)"
+                    } elseif ($npmState.Locked -gt 0) {
+                        $npmStatus = 'Kilitli (Aktif surec)'
+                        $npmAction = 'npm update -g (izole)'
+                        $npmDiag   = "Acik Node/MCP kilitli: $($npmState.LockedNames -join ', ') ($($npmState.Ok) guncel, $totalSkipped atlandi)"
+                    } else {
+                        $npmStatus = 'Basarili'
+                        $npmAction = if ($npmState.Unresolvable -gt 0) { 'npm update -g (izole)' } else { 'npm update -g' }
+                        $npmDiag   = if ($totalSkipped -gt 0) { "Basarili ($($npmState.Ok) guncel, $totalSkipped unresolvable/yerel atlandi)" } else { 'Basarili' }
+                    }
+
+                    if (-not $Silent) { Write-Host ("     -> " + $(if ($npmStatus -eq 'Basarili') { "[OK] npm: $npmDiag" } else { "[!] npm ($npmStatus): $npmDiag" })) -ForegroundColor $(if ($npmStatus -eq 'Basarili') { 'Green' } else { 'Yellow' }) }
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'npm (-g)'
+                        Status     = $npmStatus
+                        Action     = $npmAction
+                        Diagnostic = $npmDiag
+                    })
+                }
+            }
         } else {
-            if (-not $Silent) { Write-Host "     -> npm paketleri guncelleniyor (npm update -g)..." -ForegroundColor Yellow }
-            $upArgs = @('update', '-g')
-            if ($Force) { $upArgs += '--force' }
-            $procRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $upArgs -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
-            if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] npm paketleri guncellendi." } else { "[!] npm: " + $procRes.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'npm (-g)'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'npm update -g'
-                Diagnostic = $procRes.Diagnostic
+                Status     = 'Atlandi'
+                Action     = 'npm bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'npm (-g)'
-            Status     = 'Atlandi'
-            Action     = 'npm bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 2. PIP / PIPX (Python)
-    $pipCmd = Get-Command pip.exe, pip -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($pipCmd) {
-        if (-not $Silent) { Write-Host "  [2/10] pip paketleri taraniyor..." -ForegroundColor Cyan }
-        $pipExe = $pipCmd.Source
-        if ($isSimulation) {
-            $scanProc = Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList @('list', '--outdated', '--format=json') -TimeoutSeconds 3
-            $outdatedCount = 0
-            if ($scanProc.Output -and $scanProc.Output.Trim().StartsWith('[')) {
-                try {
-                    $json = $scanProc.Output | ConvertFrom-Json
-                    if ($json) { $outdatedCount = @($json).Count }
-                } catch { }
+    if (& $shouldRunTool @('pip')) {
+        if ($pipExe) {
+            if (-not $Silent) { Write-Host "  [2/10] pip paketleri taraniyor..." -ForegroundColor Cyan }
+            if ($isSimulation) {
+                $scanProc = if ($uvExe -and $resolvedPython) {
+                    Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('pip', 'list', '--outdated', '--python', $resolvedPython, '--format=json') -TimeoutSeconds 5
+                } else {
+                    Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList @('list', '--outdated', '--format=json') -TimeoutSeconds 5
+                }
+                $cleanPipOut = Remove-ArsenikAnsiAndSpinner -Text $scanProc.Output
+                $outdatedCount = 0
+                $arrIdx = $cleanPipOut.IndexOf('[')
+                if ($arrIdx -ge 0) {
+                    try {
+                        $json = $cleanPipOut.Substring($arrIdx) | ConvertFrom-Json
+                        if ($json) { $outdatedCount = @($json).Count }
+                    } catch { }
+                }
+                if ($scanProc.TimedOut) {
+                    $rowStatus = 'Tarama Siniri (5s)'
+                    $rowAction = 'pip list --outdated (5s siniri)'
+                    $rowDiag   = 'Tarama Siniri (5s)'
+                } else {
+                    $rowStatus = if ($outdatedCount -gt 0) { 'Guncelleme Var' } else { 'Guncel' }
+                    $rowAction = if ($uvExe -and $resolvedPython) { "uv pip list --outdated ($outdatedCount paket)" } else { "pip list --outdated ($outdatedCount paket)" }
+                    $rowDiag   = 'Basarili'
+                }
+                if (-not $Silent) { Write-Host ("     -> pip: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (5s)' } elseif ($outdatedCount -gt 0) { "Guncelleme Var ($outdatedCount paket)" } else { 'Guncel' })) -ForegroundColor $(if ($outdatedCount -gt 0 -or $scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'pip'
+                    Status     = $rowStatus
+                    Action     = $rowAction
+                    Diagnostic = $rowDiag
+                })
+            } else {
+                # Guard uv upgrade strictly to pip-managed uv
+                $isUvPipManaged = $false
+                if ($uvExe) {
+                    if ($uvExe -match '(?i)\\Python[^\\]*\\Scripts\\uv\.exe$') {
+                        $isUvPipManaged = $true
+                    } else {
+                        $showUv = Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList @('show', 'uv') -TimeoutSeconds 10
+                        if ($showUv.ExitCode -eq 0) { $isUvPipManaged = $true }
+                    }
+                }
+                $pipTargets = @('pip')
+                if ($isUvPipManaged) { $pipTargets += 'uv' }
+
+                if (-not $Silent) { Write-Host ("     -> pip motoru guncelleniyor ({0})..." -f ($pipTargets -join ', ')) -ForegroundColor Yellow }
+                $procRes = if ($resolvedPython) {
+                    Invoke-ArsenikCliProcess -FilePath $resolvedPython -ArgumentList (@('-m', 'pip', 'install', '--upgrade') + $pipTargets) -TimeoutSeconds 180
+                } else {
+                    Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList (@('install', '--upgrade') + $pipTargets) -TimeoutSeconds 180
+                }
+                $isOk = ($procRes.ExitCode -eq 0)
+                $actionStr = 'pip install --upgrade ' + ($pipTargets -join ' ')
+                $diagStr = $procRes.Diagnostic
+
+                if ($isOk -and $IncludePipPackages) {
+                    $outdatedList = @()
+                    $listProc = if ($uvExe -and $resolvedPython) {
+                        Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('pip', 'list', '--outdated', '--python', $resolvedPython, '--format=json') -TimeoutSeconds 30
+                    } elseif ($resolvedPython) {
+                        Invoke-ArsenikCliProcess -FilePath $resolvedPython -ArgumentList @('-m', 'pip', 'list', '--outdated', '--format=json') -TimeoutSeconds 60
+                    } else {
+                        Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList @('list', '--outdated', '--format=json') -TimeoutSeconds 60
+                    }
+                    $cleanListOut = Remove-ArsenikAnsiAndSpinner -Text $listProc.Output
+                    $arrIdx = $cleanListOut.IndexOf('[')
+                    if ($arrIdx -ge 0) {
+                        try {
+                            $parsed = $cleanListOut.Substring($arrIdx) | ConvertFrom-Json
+                            $outdatedList = @($parsed | ForEach-Object { [string]$_.name } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notin @('pip', 'uv') })
+                        } catch { }
+                    }
+                    if ($outdatedList.Count -gt 0) {
+                        $pkgUpRes = if ($uvExe -and $resolvedPython) {
+                            Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList (@('pip', 'install', '--python', $resolvedPython, '--upgrade') + $outdatedList) -TimeoutSeconds 300
+                        } elseif ($resolvedPython) {
+                            Invoke-ArsenikCliProcess -FilePath $resolvedPython -ArgumentList (@('-m', 'pip', 'install', '--upgrade') + $outdatedList) -TimeoutSeconds 300
+                        } else {
+                            Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList (@('install', '--upgrade') + $outdatedList) -TimeoutSeconds 300
+                        }
+                        if ($pkgUpRes.ExitCode -ne 0) {
+                            $isOk = $false
+                            $diagStr = "pip/uv ok; paket guncelleme: $($pkgUpRes.Diagnostic)"
+                        } else {
+                            $diagStr = "Basarili ($($outdatedList.Count) ek paket guncellendi)"
+                        }
+                        $actionStr = "$actionStr (+$($outdatedList.Count) paket)"
+                    }
+                }
+
+                if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] pip guncellendi." } else { "[!] pip: " + $diagStr })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'pip'
+                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                    Action     = $actionStr
+                    Diagnostic = $diagStr
+                })
             }
-            $status = if ($outdatedCount -gt 0) { "Guncelleme Var ($outdatedCount paket)" } else { "Guncel" }
-            if (-not $Silent) { Write-Host "     -> pip: $status" -ForegroundColor $(if ($outdatedCount -gt 0) { 'Yellow' } else { 'Green' }) }
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'pip'
-                Status     = if ($outdatedCount -gt 0) { 'Guncelleme Var' } else { 'Guncel' }
-                Action     = "pip list --outdated ($outdatedCount paket)"
-                Diagnostic = 'Basarili'
-            })
         } else {
-            if (-not $Silent) { Write-Host "     -> pip motoru guncelleniyor (pip install --upgrade pip)..." -ForegroundColor Yellow }
-            $procRes = Invoke-ArsenikCliProcess -FilePath $pipExe -ArgumentList @('install', '--upgrade', 'pip') -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
-            if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] pip guncellendi." } else { "[!] pip: " + $procRes.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'pip'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'pip install --upgrade pip'
-                Diagnostic = $procRes.Diagnostic
+                Status     = 'Atlandi'
+                Action     = 'pip bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'pip'
-            Status     = 'Atlandi'
-            Action     = 'pip bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # pipx
-    $pipxCmd = Get-Command pipx.exe, pipx -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($pipxCmd) {
-        $pipxExe = $pipxCmd.Source
-        if ($isSimulation) {
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'pipx'
-                Status     = 'Guncel'
-                Action     = 'pipx list'
-                Diagnostic = 'Basarili'
-            })
-        } else {
-            $procRes = Invoke-ArsenikCliProcess -FilePath $pipxExe -ArgumentList @('upgrade-all') -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'pipx'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'pipx upgrade-all'
-                Diagnostic = $procRes.Diagnostic
-            })
+    if (& $shouldRunTool @('pipx')) {
+        $pipxCmd = Get-Command pipx.exe, pipx -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pipxCmd) {
+            $pipxExe = $pipxCmd.Source
+            if ($isSimulation) {
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'pipx'
+                    Status     = 'Guncel'
+                    Action     = 'pipx list'
+                    Diagnostic = 'Basarili'
+                })
+            } else {
+                $procRes = Invoke-ArsenikCliProcess -FilePath $pipxExe -ArgumentList @('upgrade-all') -TimeoutSeconds 180
+                $isOk = ($procRes.ExitCode -eq 0)
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'pipx'
+                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                    Action     = 'pipx upgrade-all'
+                    Diagnostic = $procRes.Diagnostic
+                })
+            }
         }
     }
 
     # 3. Cargo (Rust)
-    $cargoCmd = Get-Command cargo.exe, cargo -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cargoCmd) {
-        if (-not $Silent) { Write-Host "  [3/10] cargo paketleri denetleniyor..." -ForegroundColor Cyan }
-        $cargoExe = $cargoCmd.Source
-        $cargoUpdateCmd = Get-Command cargo-install-update.exe, cargo-install-update -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cargoUpdateCmd) {
-            if ($isSimulation) {
-                if (-not $Silent) { Write-Host "     -> cargo: cargo install-update simule edildi." -ForegroundColor Green }
+    if (& $shouldRunTool @('cargo')) {
+        $cargoCmd = Get-Command cargo.exe, cargo -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cargoCmd) {
+            if (-not $Silent) { Write-Host "  [3/10] cargo paketleri denetleniyor..." -ForegroundColor Cyan }
+            $cargoExe = $cargoCmd.Source
+            $cargoUpdateCmd = Get-Command cargo-install-update.exe, cargo-install-update -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cargoUpdateCmd) {
+                if ($isSimulation) {
+                    if (-not $Silent) { Write-Host "     -> cargo: cargo install-update simule edildi." -ForegroundColor Green }
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'cargo'
+                        Status     = 'Guncel'
+                        Action     = 'cargo install-update -l'
+                        Diagnostic = 'Basarili'
+                    })
+                } else {
+                    $procRes = Invoke-ArsenikCliProcess -FilePath $cargoExe -ArgumentList @('install-update', '-a') -TimeoutSeconds 180
+                    $isOk = ($procRes.ExitCode -eq 0)
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'cargo'
+                        Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                        Action     = 'cargo install-update -a'
+                        Diagnostic = $procRes.Diagnostic
+                    })
+                }
+            } else {
+                if (-not $Silent) { Write-Host "     -> cargo kurulu, ancak cargo-install-update eklentisi yok." -ForegroundColor DarkGray }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'cargo'
                     Status     = 'Guncel'
-                    Action     = 'cargo install-update -l'
+                    Action     = 'cargo kurulu (cargo-install-update opsiyonel)'
                     Diagnostic = 'Basarili'
-                })
-            } else {
-                $procRes = Invoke-ArsenikCliProcess -FilePath $cargoExe -ArgumentList @('install-update', '-a') -TimeoutSeconds 180
-                $isOk = ($procRes.ExitCode -eq 0)
-                $cliResults.Add([PSCustomObject]@{
-                    Tool       = 'cargo'
-                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                    Action     = 'cargo install-update -a'
-                    Diagnostic = $procRes.Diagnostic
                 })
             }
         } else {
-            if (-not $Silent) { Write-Host "     -> cargo kurulu, ancak cargo-install-update eklentisi yok." -ForegroundColor DarkGray }
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'cargo'
-                Status     = 'Guncel'
-                Action     = 'cargo kurulu (cargo-install-update opsiyonel)'
-                Diagnostic = 'Basarili'
+                Status     = 'Atlandi'
+                Action     = 'cargo bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'cargo'
-            Status     = 'Atlandi'
-            Action     = 'cargo bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 4. Dotnet Tool
-    $dotnetCmd = Get-Command dotnet.exe, dotnet -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($dotnetCmd) {
-        if (-not $Silent) { Write-Host "  [4/10] dotnet tool bilesenleri taraniyor..." -ForegroundColor Cyan }
-        $dotnetExe = $dotnetCmd.Source
-        $chkProc = Invoke-ArsenikCliProcess -FilePath $dotnetExe -ArgumentList @('tool', 'list', '-g') -TimeoutSeconds 30
-        if ($chkProc.CombinedLog -match 'No .NET SDKs were found') {
-            if (-not $Silent) { Write-Host "     -> dotnet: Sadece .NET Runtime kurulu (SDK bulunamadi)." -ForegroundColor DarkGray }
+    if (& $shouldRunTool @('dotnet', 'dotnet tool')) {
+        $dotnetCmd = Get-Command dotnet.exe, dotnet -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($dotnetCmd) {
+            if (-not $Silent) { Write-Host "  [4/10] dotnet tool bilesenleri taraniyor..." -ForegroundColor Cyan }
+            $dotnetExe = $dotnetCmd.Source
+            $dotnetTimeout = if ($isSimulation) { 3 } else { 15 }
+            $chkProc = Invoke-ArsenikCliProcess -FilePath $dotnetExe -ArgumentList @('tool', 'list', '-g') -TimeoutSeconds $dotnetTimeout
+            $cleanDotnetLog = Remove-ArsenikAnsiAndSpinner -Text $chkProc.CombinedLog
+            if ($chkProc.TimedOut) {
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'dotnet tool'
+                    Status     = if ($isSimulation) { 'Tarama Siniri (3s)' } else { 'Basarisiz' }
+                    Action     = 'dotnet tool list -g'
+                    Diagnostic = $chkProc.Diagnostic
+                })
+            } elseif ($cleanDotnetLog -match 'No .NET SDKs were found') {
+                if (-not $Silent) { Write-Host "     -> dotnet: Sadece .NET Runtime kurulu (SDK bulunamadi)." -ForegroundColor DarkGray }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'dotnet tool'
+                    Status     = 'Atlandi'
+                    Action     = 'Sadece Runtime mevcut'
+                    Diagnostic = 'Tool Not In PATH (SDK Eksik)'
+                })
+            } else {
+                if ($isSimulation) {
+                    if (-not $Silent) { Write-Host "     -> dotnet tool list -g tamamlandi." -ForegroundColor Green }
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'dotnet tool'
+                        Status     = 'Guncel'
+                        Action     = 'dotnet tool list -g'
+                        Diagnostic = 'Basarili'
+                    })
+                } else {
+                    $procRes = Invoke-ArsenikCliProcess -FilePath $dotnetExe -ArgumentList @('tool', 'update', '-g', '--all') -TimeoutSeconds 180
+                    $isOk = ($procRes.ExitCode -eq 0)
+                    if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] dotnet global tools guncellendi." } else { "[!] dotnet tool: " + $procRes.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'dotnet tool'
+                        Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                        Action     = 'dotnet tool update -g --all'
+                        Diagnostic = $procRes.Diagnostic
+                    })
+                }
+            }
+        } else {
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'dotnet tool'
                 Status     = 'Atlandi'
-                Action     = 'Sadece Runtime mevcut'
-                Diagnostic = 'Tool Not In PATH (SDK Eksik)'
+                Action     = 'dotnet bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
-        } else {
-            if ($isSimulation) {
-                if (-not $Silent) { Write-Host "     -> dotnet tool list -g tamamlandi." -ForegroundColor Green }
-                $cliResults.Add([PSCustomObject]@{
-                    Tool       = 'dotnet tool'
-                    Status     = 'Guncel'
-                    Action     = 'dotnet tool list -g'
-                    Diagnostic = 'Basarili'
-                })
-            } else {
-                $procRes = Invoke-ArsenikCliProcess -FilePath $dotnetExe -ArgumentList @('tool', 'update', '-g', '--all') -TimeoutSeconds 180
-                $isOk = ($procRes.ExitCode -eq 0)
-                if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] dotnet global tools guncellendi." } else { "[!] dotnet tool: " + $procRes.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
-                $cliResults.Add([PSCustomObject]@{
-                    Tool       = 'dotnet tool'
-                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                    Action     = 'dotnet tool update -g --all'
-                    Diagnostic = $procRes.Diagnostic
-                })
-            }
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'dotnet tool'
-            Status     = 'Atlandi'
-            Action     = 'dotnet bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 5. UV (Fast Python Packaging)
-    $uvCmd = Get-Command uv.exe, uv -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($uvCmd) {
-        if (-not $Silent) { Write-Host "  [5/10] uv araclari taraniyor..." -ForegroundColor Cyan }
-        $uvExe = $uvCmd.Source
-        if ($isSimulation) {
-            $scanProc = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'list') -TimeoutSeconds 30
-            if (-not $Silent) { Write-Host "     -> uv: tool listesi tarandi." -ForegroundColor Green }
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'uv'
-                Status     = 'Guncel'
-                Action     = 'uv tool list'
-                Diagnostic = 'Basarili'
-            })
+    if (& $shouldRunTool @('uv')) {
+        if ($uvExe) {
+            if (-not $Silent) { Write-Host "  [5/10] uv araclari taraniyor..." -ForegroundColor Cyan }
+            if ($isSimulation) {
+                $scanProc = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'list') -TimeoutSeconds 3
+                if (-not $Silent) { Write-Host ("     -> uv: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'tool listesi tarandi.' })) -ForegroundColor $(if ($scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'uv'
+                    Status     = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Guncel' }
+                    Action     = 'uv tool list'
+                    Diagnostic = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Basarili' }
+                })
+            } else {
+                if (-not $Silent) { Write-Host "     -> uv araclari ve motor denetleniyor..." -ForegroundColor Yellow }
+                $upTools = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'upgrade', '--all') -TimeoutSeconds 180
+                $cleanUpToolsLog = Remove-ArsenikAnsiAndSpinner -Text $upTools.CombinedLog
+
+                $toolsOk = ($upTools.ExitCode -eq 0)
+                $lockedTools = [System.Collections.Generic.List[string]]::new()
+                $failedTools = [System.Collections.Generic.List[string]]::new()
+                $upgradedCount = 0
+
+                if (-not $toolsOk -and ($cleanUpToolsLog -match '(?i)os error 32|being used by another process')) {
+                    $listProc = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'list') -TimeoutSeconds 10
+                    $cleanList = Remove-ArsenikAnsiAndSpinner -Text $listProc.Output
+                    $toolNames = [System.Collections.Generic.List[string]]::new()
+                    foreach ($line in ($cleanList -split "`r?`n")) {
+                        if ($line -match '^([A-Za-z0-9._-]+)\s+v\S+') {
+                            $toolNames.Add($Matches[1])
+                        }
+                    }
+                    foreach ($tn in $toolNames) {
+                        $tRes = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'upgrade', $tn) -TimeoutSeconds 60
+                        $tLog = Remove-ArsenikAnsiAndSpinner -Text $tRes.CombinedLog
+                        if ($tRes.ExitCode -eq 0) {
+                            $upgradedCount++
+                        } elseif ((-not $tRes.TimedOut) -and ($tLog -match '(?i)os error 32|being used by another process')) {
+                            $lockedTools.Add($tn)
+                        } else {
+                            $failedTools.Add($tn)
+                        }
+                    }
+                    $toolsOk = ($failedTools.Count -eq 0)
+                }
+
+                $upSelf = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('self', 'update') -TimeoutSeconds 60
+                $cleanSelfLog = Remove-ArsenikAnsiAndSpinner -Text $upSelf.CombinedLog
+                $selfManagedByPip = ($upSelf.ExitCode -eq 2 -and $cleanSelfLog -match '(?i)Self-update is only available for uv binaries installed via the standalone installation scripts')
+                $selfOk = ($upSelf.ExitCode -eq 0 -or $selfManagedByPip)
+
+                $overallOk = ($toolsOk -and $selfOk)
+                if ($lockedTools.Count -gt 0 -and $failedTools.Count -eq 0 -and $selfOk) {
+                    $rowStatus = 'Kilitli (Aktif surec)'
+                    $rowDiag = "Acik MCP/surec kilitli: $($lockedTools -join ', ') ($upgradedCount diger arac guncel)"
+                } elseif ($overallOk) {
+                    $rowStatus = 'Basarili'
+                    $rowDiag = if ($selfManagedByPip) { 'Basarili (uv pip ile yonetiliyor)' } else { 'Basarili' }
+                } else {
+                    $rowStatus = 'Basarisiz'
+                    if (-not $toolsOk) {
+                        $rowDiag = if ($failedTools.Count -gt 0) { "Basarisiz araclar: $($failedTools -join ', ')" } else { $upTools.Diagnostic }
+                    } else {
+                        $rowDiag = "uv self update: $($upSelf.Diagnostic)"
+                    }
+                }
+
+                if (-not $Silent) { Write-Host ("     -> " + $(if ($rowStatus -eq 'Basarili') { "[OK] uv: $rowDiag" } else { "[!] uv ($rowStatus): $rowDiag" })) -ForegroundColor $(if ($rowStatus -eq 'Basarili') { 'Green' } else { 'Yellow' }) }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'uv'
+                    Status     = $rowStatus
+                    Action     = if ($selfManagedByPip) { 'uv tool upgrade --all (pip-uv)' } else { 'uv tool upgrade --all & uv self update' }
+                    Diagnostic = $rowDiag
+                })
+            }
         } else {
-            if (-not $Silent) { Write-Host "     -> uv araclari ve kendisi guncelleniyor..." -ForegroundColor Yellow }
-            $upTools = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'upgrade', '--all') -TimeoutSeconds 180
-            $upSelf  = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('self', 'update') -TimeoutSeconds 60
-            $isOk = ($upTools.ExitCode -eq 0 -and $upSelf.ExitCode -eq 0)
-            if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] uv araclari ve motor guncellendi." } else { "[!] uv: " + $upTools.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'uv'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'uv tool upgrade --all & uv self update'
-                Diagnostic = if ($isOk) { 'Basarili' } else { $upTools.Diagnostic }
+                Status     = 'Atlandi'
+                Action     = 'uv bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'uv'
-            Status     = 'Atlandi'
-            Action     = 'uv bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 6. Scoop
-    $scoopCmd = Get-Command scoop.cmd, scoop.ps1, scoop -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($scoopCmd) {
-        if (-not $Silent) { Write-Host "  [6/10] scoop paketleri taraniyor..." -ForegroundColor Cyan }
-        $scoopExe = $scoopCmd.Source
-        if ($isSimulation) {
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'scoop'
-                Status     = 'Guncel'
-                Action     = 'scoop status'
-                Diagnostic = 'Basarili'
-            })
+    if (& $shouldRunTool @('scoop')) {
+        $scoopCmd = Get-Command scoop.cmd, scoop.exe, scoop.ps1, scoop -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($scoopCmd) {
+            if (-not $Silent) { Write-Host "  [6/10] scoop paketleri taraniyor..." -ForegroundColor Cyan }
+            $scoopExe = $scoopCmd.Source
+            if ($isSimulation) {
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'scoop'
+                    Status     = 'Guncel'
+                    Action     = 'scoop status'
+                    Diagnostic = 'Basarili'
+                })
+            } else {
+                $isScoopPs1 = [string]::Equals([System.IO.Path]::GetExtension($scoopExe), '.ps1', [StringComparison]::OrdinalIgnoreCase)
+                if ($isScoopPs1) {
+                    $psHost = (Get-Process -Id $PID).Path
+                    if (-not $psHost -or [System.IO.Path]::GetFileName($psHost) -notin @('pwsh.exe', 'powershell.exe')) {
+                        $psHost = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
+                    }
+                    $procRes = Invoke-ArsenikCliProcess -FilePath $psHost -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $scoopExe, 'update', '*') -TimeoutSeconds 180
+                } else {
+                    $procRes = Invoke-ArsenikCliProcess -FilePath $scoopExe -ArgumentList @('update', '*') -TimeoutSeconds 180
+                }
+                $isOk = ($procRes.ExitCode -eq 0)
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'scoop'
+                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                    Action     = 'scoop update *'
+                    Diagnostic = $procRes.Diagnostic
+                })
+            }
         } else {
-            $procRes = Invoke-ArsenikCliProcess -FilePath $scoopExe -ArgumentList @('update', '*') -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'scoop'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'scoop update *'
-                Diagnostic = $procRes.Diagnostic
+                Status     = 'Atlandi'
+                Action     = 'scoop bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'scoop'
-            Status     = 'Atlandi'
-            Action     = 'scoop bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 7. Chocolatey
-    $chocoCmd = Get-Command choco.exe, choco -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($chocoCmd) {
-        if (-not $Silent) { Write-Host "  [7/10] chocolatey paketleri taraniyor..." -ForegroundColor Cyan }
-        $chocoExe = $chocoCmd.Source
-        if ($isSimulation) {
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'chocolatey'
-                Status     = 'Guncel'
-                Action     = 'choco outdated'
-                Diagnostic = 'Basarili'
-            })
+    if (& $shouldRunTool @('choco', 'chocolatey')) {
+        $chocoCmd = Get-Command choco.exe, choco -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($chocoCmd) {
+            if (-not $Silent) { Write-Host "  [7/10] chocolatey paketleri taraniyor..." -ForegroundColor Cyan }
+            $chocoExe = $chocoCmd.Source
+            if ($isSimulation) {
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'chocolatey'
+                    Status     = 'Guncel'
+                    Action     = 'choco outdated'
+                    Diagnostic = 'Basarili'
+                })
+            } else {
+                $procRes = Invoke-ArsenikCliProcess -FilePath $chocoExe -ArgumentList @('upgrade', 'all', '-y') -TimeoutSeconds 180
+                $isOk = ($procRes.ExitCode -eq 0)
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'chocolatey'
+                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                    Action     = 'choco upgrade all -y'
+                    Diagnostic = $procRes.Diagnostic
+                })
+            }
         } else {
-            $procRes = Invoke-ArsenikCliProcess -FilePath $chocoExe -ArgumentList @('upgrade', 'all', '-y') -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'chocolatey'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'choco upgrade all -y'
-                Diagnostic = $procRes.Diagnostic
+                Status     = 'Atlandi'
+                Action     = 'choco bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'chocolatey'
-            Status     = 'Atlandi'
-            Action     = 'choco bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 8. GitHub CLI (gh extensions)
-    $ghCmd = Get-Command gh.exe, gh -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($ghCmd) {
-        if (-not $Silent) { Write-Host "  [8/10] GitHub CLI (gh) eklentileri taraniyor..." -ForegroundColor Cyan }
-        $ghExe = $ghCmd.Source
-        if ($isSimulation) {
-            $scanProc = Invoke-ArsenikCliProcess -FilePath $ghExe -ArgumentList @('extension', 'list') -TimeoutSeconds 30
-            if (-not $Silent) { Write-Host "     -> gh: eklenti taramasi tamamlandi." -ForegroundColor Green }
-            $cliResults.Add([PSCustomObject]@{
-                Tool       = 'gh'
-                Status     = 'Guncel'
-                Action     = 'gh extension list'
-                Diagnostic = 'Basarili'
-            })
+    if (& $shouldRunTool @('gh')) {
+        $ghCmd = Get-Command gh.exe, gh -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($ghCmd) {
+            if (-not $Silent) { Write-Host "  [8/10] GitHub CLI (gh) eklentileri taraniyor..." -ForegroundColor Cyan }
+            $ghExe = $ghCmd.Source
+            if ($isSimulation) {
+                $scanProc = Invoke-ArsenikCliProcess -FilePath $ghExe -ArgumentList @('extension', 'list') -TimeoutSeconds 3
+                if (-not $Silent) { Write-Host ("     -> gh: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'eklenti taramasi tamamlandi.' })) -ForegroundColor $(if ($scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'gh'
+                    Status     = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Guncel' }
+                    Action     = 'gh extension list'
+                    Diagnostic = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Basarili' }
+                })
+            } else {
+                $procRes = Invoke-ArsenikCliProcess -FilePath $ghExe -ArgumentList @('extension', 'upgrade', '--all') -TimeoutSeconds 180
+                $isOk = ($procRes.ExitCode -eq 0)
+                $cliResults.Add([PSCustomObject]@{
+                    Tool       = 'gh'
+                    Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
+                    Action     = 'gh extension upgrade --all'
+                    Diagnostic = $procRes.Diagnostic
+                })
+            }
         } else {
-            $procRes = Invoke-ArsenikCliProcess -FilePath $ghExe -ArgumentList @('extension', 'upgrade', '--all') -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'gh'
-                Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
-                Action     = 'gh extension upgrade --all'
-                Diagnostic = $procRes.Diagnostic
+                Status     = 'Atlandi'
+                Action     = 'gh bulunamadi'
+                Diagnostic = 'Tool Not In PATH'
             })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{
-            Tool       = 'gh'
-            Status     = 'Atlandi'
-            Action     = 'gh bulunamadi'
-            Diagnostic = 'Tool Not In PATH'
-        })
     }
 
     # 9. PNPM (Global)
-    $pnpmCmd = Get-Command pnpm.cmd, pnpm.exe, pnpm -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($pnpmCmd) {
-        if (-not $Silent) { Write-Host "  [9/10] pnpm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
-        $pnpmExe = $pnpmCmd.Source
-        if ($isSimulation) {
-            $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Guncel'; Action = 'pnpm list -g --depth=0'; Diagnostic = 'Basarili' })
+    if (& $shouldRunTool @('pnpm', 'pnpm (-g)')) {
+        $pnpmCmd = Get-Command pnpm.cmd, pnpm.exe, pnpm -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($pnpmCmd) {
+            if (-not $Silent) { Write-Host "  [9/10] pnpm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
+            $pnpmExe = $pnpmCmd.Source
+            if ($isSimulation) {
+                $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Guncel'; Action = 'pnpm list -g --depth=0'; Diagnostic = 'Basarili' })
+            } else {
+                $lsProc = Invoke-ArsenikCliProcess -FilePath $pnpmExe -ArgumentList @('ls', '-g', '--depth=0') -TimeoutSeconds 10
+                $cleanPnpmLs = Remove-ArsenikAnsiAndSpinner -Text $lsProc.CombinedLog
+                if ($lsProc.ExitCode -eq 0 -and ([string]::IsNullOrWhiteSpace($cleanPnpmLs) -or $cleanPnpmLs -match '(?i)No global packages found')) {
+                    if (-not $Silent) { Write-Host "     -> [OK] pnpm: 0 global paket (guncel)." -ForegroundColor Green }
+                    $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Guncel'; Action = 'pnpm ls -g (0 paket)'; Diagnostic = 'Basarili (0 global paket)' })
+                } else {
+                    $procRes = Invoke-ArsenikCliProcess -FilePath $pnpmExe -ArgumentList @('update', '-g') -TimeoutSeconds 180
+                    $isOk = ($procRes.ExitCode -eq 0)
+                    $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = if ($isOk) { 'Basarili' } else { 'Basarisiz' }; Action = 'pnpm update -g'; Diagnostic = $procRes.Diagnostic })
+                }
+            }
         } else {
-            $procRes = Invoke-ArsenikCliProcess -FilePath $pnpmExe -ArgumentList @('update', '-g') -TimeoutSeconds 180
-            $isOk = ($procRes.ExitCode -eq 0)
-            $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = if ($isOk) { 'Basarili' } else { 'Basarisiz' }; Action = 'pnpm update -g'; Diagnostic = $procRes.Diagnostic })
+            $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Atlandi'; Action = 'pnpm bulunamadi'; Diagnostic = 'Tool Not In PATH' })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Atlandi'; Action = 'pnpm bulunamadi'; Diagnostic = 'Tool Not In PATH' })
     }
 
     # 10. Bun
-    $bunCmd = Get-Command bun.exe, bun -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($bunCmd) {
-        if (-not $Silent) { Write-Host "  [10/10] bun denetleniyor..." -ForegroundColor Cyan }
-        $bunExe = $bunCmd.Source
-        if ($isSimulation) {
-            $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = 'Guncel'; Action = 'bun --version'; Diagnostic = 'Basarili' })
+    if (& $shouldRunTool @('bun')) {
+        $bunCmd = Get-Command bun.exe, bun -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($bunCmd) {
+            if (-not $Silent) { Write-Host "  [10/10] bun denetleniyor..." -ForegroundColor Cyan }
+            $bunExe = $bunCmd.Source
+            if ($isSimulation) {
+                $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = 'Guncel'; Action = 'bun --version'; Diagnostic = 'Basarili' })
+            } else {
+                $procRes = Invoke-ArsenikCliProcess -FilePath $bunExe -ArgumentList @('upgrade') -TimeoutSeconds 120
+                $isOk = ($procRes.ExitCode -eq 0)
+                $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = if ($isOk) { 'Basarili' } else { 'Basarisiz' }; Action = 'bun upgrade'; Diagnostic = $procRes.Diagnostic })
+            }
         } else {
-            $procRes = Invoke-ArsenikCliProcess -FilePath $bunExe -ArgumentList @('upgrade') -TimeoutSeconds 120
-            $isOk = ($procRes.ExitCode -eq 0)
-            $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = if ($isOk) { 'Basarili' } else { 'Basarisiz' }; Action = 'bun upgrade'; Diagnostic = $procRes.Diagnostic })
+            $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = 'Atlandi'; Action = 'bun bulunamadi'; Diagnostic = 'Tool Not In PATH' })
         }
-    } else {
-        $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = 'Atlandi'; Action = 'bun bulunamadi'; Diagnostic = 'Tool Not In PATH' })
+    }
+
+    # 11. Optional PowerShell Modules (-IncludeModules; zero-network in DryRun)
+    if ($IncludeModules -and (& $shouldRunTool @('modules', 'psmodules', 'powershell modules'))) {
+        if ($isSimulation) {
+            $localModCount = @(Get-Module -ListAvailable -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count
+            $cliResults.Add([PSCustomObject]@{
+                Tool       = 'psmodules'
+                Status     = 'Guncel'
+                Action     = "Get-Module ($localModCount yerel modul)"
+                Diagnostic = 'Basarili (DryRun ag taramasi kapali)'
+            })
+        } else {
+            try {
+                if (Get-Command Update-PSResource -ErrorAction SilentlyContinue) {
+                    Update-PSResource -TrustRepository -ErrorAction Stop
+                    $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Basarili'; Action = 'Update-PSResource'; Diagnostic = 'Basarili' })
+                } elseif (Get-Command Update-Module -ErrorAction SilentlyContinue) {
+                    Update-Module -ErrorAction Stop
+                    $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Basarili'; Action = 'Update-Module'; Diagnostic = 'Basarili' })
+                } else {
+                    $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Atlandi'; Action = 'PSResourceGet/PowerShellGet yok'; Diagnostic = 'Tool Not Found' })
+                }
+            } catch {
+                $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Basarisiz'; Action = 'PS Module Update'; Diagnostic = $_.Exception.Message })
+            }
+        }
     }
 
     # Standalone CLI Report (Arsenik Night TrueColor)
@@ -1103,11 +2079,14 @@ function global:cliguncelle {
         Write-ArsenikBanner -Title 'CLI ARACLARI GUNCELLEME VE TESHIS RAPORU' -Accent 'Purple' -Width 78
         foreach ($r in $cliResults) {
             $lvl = switch -Wildcard ($r.Status) {
-                'Basarili'   { 'OK' }
-                'Guncel'     { 'OK' }
-                'Atlandi'    { 'Skip' }
-                '*Guncelleme*' { 'Warn' }
-                default      { 'Err' }
+                'Basarili'       { 'OK' }
+                'Guncel'         { 'OK' }
+                'Atlandi'        { 'Skip' }
+                '*Guncelleme*'   { 'Warn' }
+                'Kismi*'         { 'Warn' }
+                'Tarama Siniri*' { 'Warn' }
+                'Kilitli*'       { 'Warn' }
+                default          { 'Err' }
             }
             $badge = Format-ArsenikBadge -Text $r.Status -Level $lvl
             Write-Host ("   {0} {1,-14} | {2,-32} | {3}" -f $badge, $r.Tool, (Format-ArsenikTruncate -Text $r.Action -MaxLength 32), $r.Diagnostic)
@@ -1123,7 +2102,11 @@ function global:cli-guncelle {
     param(
         [switch]$DryRun,
         [switch]$Silent,
-        [switch]$Force
+        [switch]$Force,
+        [switch]$IncludePipPackages,
+        [switch]$IncludeModules,
+        [string[]]$Tool = @(),
+        [string[]]$Exclude = @()
     )
     if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('CLI Araclari', 'cli-guncelle')) {
         cliguncelle @PSBoundParameters

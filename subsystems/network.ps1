@@ -11,6 +11,14 @@ if (-not $global:ArsenikUiLoaded) {
     $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
     if (Test-Path -LiteralPath $uiPath) { . $uiPath }
 }
+if (-not (Test-Path 'Function:\Write-KaanProfileTrace')) {
+    function global:Write-KaanProfileTrace {
+        param([string]$Scope = 'Network', [string]$Message = '')
+        if (Get-Command -Name 'Write-ArsenikTrace' -CommandType Function -ErrorAction SilentlyContinue) {
+            Write-ArsenikTrace -Scope $Scope -Message $Message
+        }
+    }
+}
 
 # ==============================================================================
 # ==============================================================================
@@ -250,15 +258,20 @@ function global:Measure-KaanProfileLatency {
             $diffs = for ($k = 1; $k -lt $rtts.Count; $k++) { [math]::Abs($rtts[$k] - $rtts[$k - 1]) }
             $jitter = [math]::Round(($diffs | Measure-Object -Average).Average, 1)
         }
+        $p95 = if ($rtts.Count -gt 0) {
+            $p95Raw = Get-KaanProfilePercentile -Values $rtts.ToArray() -Percentile 0.95
+            if ($null -ne $p95Raw) { [math]::Round($p95Raw, 1) } else { $null }
+        } else { $null }
         [pscustomobject]@{
-            Name    = [string]$targets[$i].Name
-            Address = [string]$targets[$i].Address
-            MinMs   = if ($rtts.Count) { ($rtts | Measure-Object -Minimum).Minimum } else { $null }
-            AvgMs   = if ($rtts.Count) { [math]::Round(($rtts | Measure-Object -Average).Average, 1) } else { $null }
-            MaxMs   = if ($rtts.Count) { ($rtts | Measure-Object -Maximum).Maximum } else { $null }
+            Name     = [string]$targets[$i].Name
+            Address  = [string]$targets[$i].Address
+            MinMs    = if ($rtts.Count) { ($rtts | Measure-Object -Minimum).Minimum } else { $null }
+            AvgMs    = if ($rtts.Count) { [math]::Round(($rtts | Measure-Object -Average).Average, 1) } else { $null }
+            MaxMs    = if ($rtts.Count) { ($rtts | Measure-Object -Maximum).Maximum } else { $null }
+            P95Ms    = $p95
             JitterMs = $jitter
-            LossPct = [math]::Round(100 * ($Count - $rtts.Count) / $Count, 0)
-            Replies = $rtts.Count
+            LossPct  = [math]::Round(100 * ($Count - $rtts.Count) / $Count, 0)
+            Replies  = $rtts.Count
         }
     }
 }
@@ -398,6 +411,58 @@ public static class ArsenikFastBenchV2
     }
 }
 
+function global:New-ArsenikHttpClient {
+    [CmdletBinding()]
+    param(
+        [ValidateRange(1, 600)]
+        [int]$TimeoutSec = 60,
+        [switch]$PreferHttp2
+    )
+    try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { $null = $_ }
+    if (-not ('System.Net.Http.HttpClient' -as [type])) { return $null }
+
+    $socketsHandlerType = 'System.Net.Http.SocketsHttpHandler' -as [type]
+    $versionPolicyType = 'System.Net.Http.HttpVersionPolicy' -as [type]
+    if ($socketsHandlerType -and $versionPolicyType) {
+        $handler = [System.Net.Http.SocketsHttpHandler]::new()
+        $handler.PooledConnectionLifetime = [TimeSpan]::FromMinutes(2)
+        $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+        if ($PreferHttp2) {
+            $handler.EnableMultipleHttp2Connections = $true
+        }
+        $client = [System.Net.Http.HttpClient]::new($handler, $true)
+        if ($PreferHttp2) {
+            $client.DefaultRequestVersion = [version]'2.0'
+            $client.DefaultVersionPolicy = [System.Net.Http.HttpVersionPolicy]::RequestVersionOrLower
+        } else {
+            $client.DefaultRequestVersion = [version]'1.1'
+            $client.DefaultVersionPolicy = [System.Net.Http.HttpVersionPolicy]::RequestVersionOrLower
+        }
+        $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+        $client.DefaultRequestHeaders.ExpectContinue = $false
+        return $client
+    }
+
+    try {
+        $secProto = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+        if ([Enum]::IsDefined([System.Net.SecurityProtocolType], 'Tls13')) {
+            $secProto = $secProto -bor ([System.Net.SecurityProtocolType]'Tls13')
+        }
+        [System.Net.ServicePointManager]::SecurityProtocol = $secProto
+    } catch { $null = $_ }
+    if ([System.Net.ServicePointManager]::DefaultConnectionLimit -lt 32) {
+        [System.Net.ServicePointManager]::DefaultConnectionLimit = 32
+    }
+    [System.Net.ServicePointManager]::Expect100Continue = $false
+
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+    $client = [System.Net.Http.HttpClient]::new($handler, $true)
+    $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+    $client.DefaultRequestHeaders.ExpectContinue = $false
+    return $client
+}
+
 function global:Invoke-KaanProfileCloudflareSpeed {
     <#
     .SYNOPSIS
@@ -452,9 +517,8 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         $servicePoint.Expect100Continue = $false
     }
     $newClient = {
-        $c = [System.Net.Http.HttpClient]::new()
-        $c.Timeout = [TimeSpan]::FromSeconds(60)
-        $c.DefaultRequestHeaders.ExpectContinue = $false
+        param([switch]$UseHttp2)
+        $c = New-ArsenikHttpClient -TimeoutSec 60 -PreferHttp2:$UseHttp2
         $c.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) KaanProfile')
         $c
     }
@@ -493,8 +557,8 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         [math]::Round(($diffs | Measure-Object -Average).Average, 1)
     }
 
-    $client = & $newClient
-    $probeClient = & $newClient
+    $client = & $newClient -UseHttp2:$false
+    $probeClient = & $newClient -UseHttp2:$true
     $buffer = [byte[]]::new(262144)
     $payload = $null
     $result = [ordered]@{
@@ -668,7 +732,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
                 param([bool]$Upload)
                 $streams = 4
                 $cts = [System.Threading.CancellationTokenSource]::new()
-                $loadClient = & $newClient
+                $loadClient = & $newClient -UseHttp2:$false
                 $probes = [System.Collections.Generic.List[double]]::new()
                 $gwProbes = [System.Collections.Generic.List[double]]::new()
                 $edgeIcmpProbes = [System.Collections.Generic.List[double]]::new()
@@ -1047,47 +1111,70 @@ function global:Get-ArsenikNetworkContext {
     )
 
     $ctx = [ordered]@{
-        ExternalIp   = '--'
-        City         = '--'
-        Region       = ''
-        Country      = ''
-        PostalCode   = ''
-        ASN          = ''
-        ISP          = '--'
-        HttpProtocol = ''
-        ColoIata     = ''
-        ColoCity     = ''
-        ColoCountry  = ''
-        AdapterName  = '--'
-        AdapterDesc  = ''
-        LinkSpeed    = '--'
-        LinkMbps     = 0
-        Medium       = 'Ethernet'
-        LocalIp      = '--'
-        Gateway      = '--'
-        SystemDns    = '--'
-        EgressDns    = '--'
-        DnsProvider  = 'Standart / ISS'
+        ExternalIp    = '--'
+        ExternalIpv6  = ''
+        City          = '--'
+        Region        = ''
+        Country       = ''
+        PostalCode    = ''
+        ASN           = ''
+        ISP           = '--'
+        HttpProtocol  = ''
+        ColoIata      = ''
+        ColoCity      = ''
+        ColoCountry   = ''
+        AdapterName   = '--'
+        AdapterDesc   = ''
+        LinkSpeed     = '--'
+        LinkMbps      = 0
+        Medium        = 'Ethernet'
+        LocalIp       = '--'
+        LocalIpCidr   = '--'
+        AllLocalIps   = @()
+        Gateway       = '--'
+        AllGateways   = @()
+        SystemDns     = '--'
+        AllSystemDns  = @()
+        LocalDnsProxy = ''
+        DohServers    = @()
+        EgressDns     = '--'
+        EgressDnsPtr  = ''
+        DnsProvider   = 'Standart / ISS'
+        DnsProtocol   = ''
+        DnsServerPoP  = ''
+        IPv6Enabled   = $false
+        IPv6Address   = $null
+        MtuBytes      = $null
     }
 
-    # 1. Local adapter (default-route physical preferred), IPv4, Gateway, System DNS
+    # 1. Local adapter (default-route physical preferred), IPv4/IPv6/CIDR/MTU, Gateways, System DNS, Proxy & DoH
     try {
+        $upAdapters = @()
+        $upIfSet = [System.Collections.Generic.HashSet[int]]::new()
+        if (Get-Command Get-NetAdapter -ErrorAction SilentlyContinue) {
+            $upAdapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
+            foreach ($uaItem in $upAdapters) { [void]$upIfSet.Add([int]$uaItem.ifIndex) }
+        }
+
         $adapter = $null
         if (Get-Command Get-NetRoute -ErrorAction SilentlyContinue) {
             $defRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
                 Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
             if ($defRoute) {
-                $adapter = Get-NetAdapter -InterfaceIndex $defRoute.InterfaceIndex -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
+                $adapter = $upAdapters | Where-Object { $_.ifIndex -eq $defRoute.InterfaceIndex } | Select-Object -First 1
+                if (-not $adapter) {
+                    $adapter = Get-NetAdapter -InterfaceIndex $defRoute.InterfaceIndex -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
+                }
             }
         }
         if (-not $adapter) {
-            $adapter = Get-NetAdapter -ErrorAction SilentlyContinue |
-                Where-Object { $_.Status -eq 'Up' -and -not $_.Virtual -and $_.InterfaceDescription -notmatch 'Loopback|Virtual|Npcap|Hyper-V|WSL' } |
+            $adapter = $upAdapters |
+                Where-Object { -not $_.Virtual -and $_.InterfaceDescription -notmatch 'Loopback|Virtual|Npcap|Hyper-V|WSL' } |
                 Select-Object -First 1
         }
         if (-not $adapter) {
-            $adapter = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
+            $adapter = $upAdapters | Select-Object -First 1
         }
         if ($adapter) {
             $ctx.AdapterName = [string]$adapter.Name
@@ -1103,29 +1190,220 @@ function global:Get-ArsenikNetworkContext {
 
             $ipObj = Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
                 Where-Object { $_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1
-            if ($ipObj) { $ctx.LocalIp = [string]$ipObj.IPAddress }
+            if ($ipObj) {
+                $ctx.LocalIp = [string]$ipObj.IPAddress
+                $ctx.LocalIpCidr = if ($null -ne $ipObj.PrefixLength) { "$($ipObj.IPAddress)/$($ipObj.PrefixLength)" } else { [string]$ipObj.IPAddress }
+            }
 
             $dnsObj = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue
             if ($dnsObj -and $dnsObj.ServerAddresses -and $dnsObj.ServerAddresses.Count -gt 0) {
                 $ctx.SystemDns = ($dnsObj.ServerAddresses -join ', ')
             }
         }
-        if ($ctx.SystemDns -eq '--') {
-            $anyDns = Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                Where-Object { $_.ServerAddresses -and $_.ServerAddresses.Count -gt 0 } | Select-Object -First 1
-            if ($anyDns) { $ctx.SystemDns = ($anyDns.ServerAddresses -join ', ') }
+
+        # All active preferred local IPs (IPv4 + IPv6, excluding loopback & fe80:: link-local)
+        $localIpList = [System.Collections.Generic.List[string]]::new()
+        $localIpSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        if (Get-Command Get-NetIPAddress -ErrorAction SilentlyContinue) {
+            $allIpObjs = @(Get-NetIPAddress -AddressState Preferred -ErrorAction SilentlyContinue | Where-Object {
+                $ipText = [string]$_.IPAddress
+                (-not [string]::IsNullOrWhiteSpace($ipText)) -and
+                ($ipText -ne '127.0.0.1') -and
+                ($ipText -ne '::1') -and
+                (-not $ipText.StartsWith('fe80:', [StringComparison]::OrdinalIgnoreCase)) -and
+                (-not $ipText.StartsWith('169.254.', [StringComparison]::Ordinal)) -and
+                ($upIfSet.Count -eq 0 -or $upIfSet.Contains([int]$_.InterfaceIndex))
+            })
+            foreach ($ipo in $allIpObjs) {
+                $cidr = if ($null -ne $ipo.PrefixLength) { "$($ipo.IPAddress)/$($ipo.PrefixLength)" } else { [string]$ipo.IPAddress }
+                $alias = if ($ipo.InterfaceAlias) { " [$($ipo.InterfaceAlias)]" } else { '' }
+                $entry = "$cidr$alias"
+                if ($localIpSeen.Add($entry)) { $localIpList.Add($entry) }
+            }
         }
-        $gw = Get-KaanProfileDefaultGateway | Select-Object -First 1
-        if ($gw) { $ctx.Gateway = [string]$gw }
-        $dnsTxt = "$($ctx.SystemDns) $($ctx.EgressDns)"
-        if ($dnsTxt -match '45\.90\.28\.|45\.90\.30\.|45\.11\.106\.') { $ctx.DnsProvider = 'NextDNS' }
-        elseif ($dnsTxt -match '1\.1\.1\.1|1\.0\.0\.1') { $ctx.DnsProvider = 'Cloudflare' }
-        elseif ($dnsTxt -match '8\.8\.8\.8|8\.8\.4\.4') { $ctx.DnsProvider = 'Google' }
-        elseif ($dnsTxt -match '9\.9\.9\.9|149\.112\.112\.') { $ctx.DnsProvider = 'Quad9' }
-        elseif ($dnsTxt -match '94\.140\.14\.|94\.140\.15\.') { $ctx.DnsProvider = 'AdGuard' }
+        $ctx.AllLocalIps = [string[]]$localIpList.ToArray()
+
+        # Pure .NET IPv6 Dual-Stack, MTU & AllGateways detection (zero extra CIM/WMI overhead)
+        $gwList = [System.Collections.Generic.List[string]]::new()
+        $gwSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        try {
+            $excludedNicTypes = @(
+                [System.Net.NetworkInformation.NetworkInterfaceType]::Loopback,
+                [System.Net.NetworkInformation.NetworkInterfaceType]::Tunnel
+            )
+            $allNics = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces())
+            foreach ($nicItem in $allNics) {
+                if ($nicItem.OperationalStatus -ne [System.Net.NetworkInformation.OperationalStatus]::Up) { continue }
+                if ($nicItem.NetworkInterfaceType -in $excludedNicTypes) { continue }
+                try {
+                    foreach ($gwa in $nicItem.GetIPProperties().GatewayAddresses) {
+                        if (-not $gwa -or -not $gwa.Address) { continue }
+                        $ga = $gwa.Address
+                        if ($ga.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                            if ($ga.Equals([System.Net.IPAddress]::Any)) { continue }
+                            $gs = $ga.ToString()
+                            if ($gwSeen.Add($gs)) { $gwList.Add($gs) }
+                        } elseif ($ga.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+                            if ($ga.Equals([System.Net.IPAddress]::IPv6Any)) { continue }
+                            $gs = ($ga.ToString() -replace '%.*$', '')
+                            if ($gs -and $gwSeen.Add($gs)) { $gwList.Add($gs) }
+                        }
+                    }
+                } catch { $null = $_ }
+            }
+
+            $matchedNic = $null
+            $adapterGuid = [Guid]::Empty
+            $hasAdapterGuid = $false
+            if ($adapter -and $adapter.PSObject.Properties['InterfaceGuid'] -and -not [string]::IsNullOrWhiteSpace([string]$adapter.InterfaceGuid)) {
+                try { $hasAdapterGuid = [Guid]::TryParse([string]$adapter.InterfaceGuid, [ref]$adapterGuid) } catch { $hasAdapterGuid = $false }
+            }
+            if ($hasAdapterGuid) {
+                foreach ($nic in $allNics) {
+                    $nicGuid = [Guid]::Empty
+                    try {
+                        if ([Guid]::TryParse([string]$nic.Id, [ref]$nicGuid) -and $nicGuid -eq $adapterGuid) {
+                            $matchedNic = $nic
+                            break
+                        }
+                    } catch { $null = $_ }
+                }
+            }
+            if (-not $matchedNic) {
+                $matchedNic = $allNics | Where-Object {
+                    $_.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up -and
+                    ($_.NetworkInterfaceType -notin $excludedNicTypes)
+                } | Select-Object -First 1
+            }
+            if ($matchedNic) {
+                $ipProps = $matchedNic.GetIPProperties()
+                if ($ipProps) {
+                    try {
+                        $v4Props = $ipProps.GetIPv4Properties()
+                        if ($v4Props -and $v4Props.Mtu -gt 0) {
+                            $ctx.MtuBytes = [int]$v4Props.Mtu
+                        }
+                    } catch {
+                        try {
+                            $v6Props = $ipProps.GetIPv6Properties()
+                            if ($v6Props -and $v6Props.Mtu -gt 0) {
+                                $ctx.MtuBytes = [int]$v6Props.Mtu
+                            }
+                        } catch { $null = $_ }
+                    }
+                    if ($matchedNic.NetworkInterfaceType -notin $excludedNicTypes) {
+                        foreach ($ua in $ipProps.UnicastAddresses) {
+                            if (-not $ua -or -not $ua.Address) { continue }
+                            $addr = $ua.Address
+                            if ($addr.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetworkV6) { continue }
+                            if ($addr.IsIPv6LinkLocal -or $addr.IsIPv6Multicast -or [System.Net.IPAddress]::IsLoopback($addr) -or
+                                $addr.Equals([System.Net.IPAddress]::IPv6Any) -or $addr.Equals([System.Net.IPAddress]::IPv6None)) { continue }
+                            $addrStr = ($addr.ToString() -replace '%.*$', '')
+                            if ([string]::IsNullOrWhiteSpace($addrStr) -or $addrStr.StartsWith('fe80:', [StringComparison]::OrdinalIgnoreCase)) { continue }
+                            $ctx.IPv6Address = $addrStr
+                            $ctx.IPv6Enabled = $true
+                            break
+                        }
+                    }
+                }
+            }
+        } catch { $null = $_ }
+        $ctx.AllGateways = [string[]]$gwList.ToArray()
+        if ($gwList.Count -gt 0) {
+            $v4Gw = $gwList | Where-Object { $_ -notmatch ':' } | Select-Object -First 1
+            $ctx.Gateway = if ($v4Gw) { [string]$v4Gw } else { [string]$gwList[0] }
+        } else {
+            $gw = Get-KaanProfileDefaultGateway | Select-Object -First 1
+            if ($gw) {
+                $ctx.Gateway = [string]$gw
+                $ctx.AllGateways = @([string]$gw)
+            }
+        }
+
+        # All System DNS (IPv4 + IPv6 across active adapters, plus loopback DNS if active)
+        $dnsList = [System.Collections.Generic.List[string]]::new()
+        $dnsSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $hasLoopbackDns = $false
+        if (Get-Command Get-DnsClientServerAddress -ErrorAction SilentlyContinue) {
+            $allDnsEntries = @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses -and $_.ServerAddresses.Count -gt 0 })
+            foreach ($de in $allDnsEntries) {
+                if ($upIfSet.Count -eq 0 -or $upIfSet.Contains([int]$de.InterfaceIndex)) {
+                    foreach ($sa in $de.ServerAddresses) {
+                        $sStr = [string]$sa
+                        if (-not [string]::IsNullOrWhiteSpace($sStr) -and $dnsSeen.Add($sStr)) {
+                            $dnsList.Add($sStr)
+                            if ($sStr -eq '127.0.0.1' -or $sStr -eq '::1' -or $sStr.StartsWith('127.', [StringComparison]::Ordinal)) {
+                                $hasLoopbackDns = $true
+                            }
+                        }
+                    }
+                }
+            }
+            if ($hasLoopbackDns) {
+                foreach ($de in $allDnsEntries) {
+                    if ($de.InterfaceAlias -match 'Loopback') {
+                        foreach ($sa in $de.ServerAddresses) {
+                            $sStr = [string]$sa
+                            if (-not [string]::IsNullOrWhiteSpace($sStr) -and $dnsSeen.Add($sStr)) {
+                                $dnsList.Add($sStr)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        $ctx.AllSystemDns = [string[]]$dnsList.ToArray()
+        if ($ctx.SystemDns -eq '--' -and $dnsList.Count -gt 0) {
+            $ctx.SystemDns = ($dnsList -join ', ')
+        }
+
+        # Local DNS Proxy detection on port 53 (when 127.0.0.1 or ::1 is in System DNS)
+        if ($hasLoopbackDns -or $ctx.SystemDns -match '127\.0\.0\.1|::1') {
+            try {
+                $proxyHits = [System.Collections.Generic.List[string]]::new()
+                $proxySeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                $eps = @()
+                if (Get-Command Get-NetUDPEndpoint -ErrorAction SilentlyContinue) {
+                    $eps += @(Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue)
+                }
+                if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
+                    $eps += @(Get-NetTCPConnection -LocalPort 53 -State Listen -ErrorAction SilentlyContinue)
+                }
+                foreach ($ep in $eps) {
+                    $la = [string]$ep.LocalAddress
+                    if ($la -notin @('127.0.0.1', '::1', '0.0.0.0', '::')) { continue }
+                    $owningPid = [int]$ep.OwningProcess
+                    if ($owningPid -le 4) { continue }
+                    $proc = Get-Process -Id $owningPid -ErrorAction SilentlyContinue
+                    if ($proc -and -not [string]::IsNullOrWhiteSpace($proc.ProcessName)) {
+                        $pName = if ($proc.ProcessName.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) { $proc.ProcessName } else { "$($proc.ProcessName).exe" }
+                        $tag = "$pName ($la`:53)"
+                        if ($proxySeen.Add($tag)) { $proxyHits.Add($tag) }
+                    }
+                }
+                if ($proxyHits.Count -gt 0) {
+                    $ctx.LocalDnsProxy = ($proxyHits -join ', ')
+                }
+            } catch { $null = $_ }
+        }
+
+        # Windows DoH server rules (Get-DnsClientDohServerAddress)
+        try {
+            if (Get-Command Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue) {
+                $dohList = [System.Collections.Generic.List[string]]::new()
+                $dohSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($dh in @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue)) {
+                    if ($dh -and -not [string]::IsNullOrWhiteSpace([string]$dh.ServerAddress) -and -not [string]::IsNullOrWhiteSpace([string]$dh.DohTemplate)) {
+                        $dhStr = "$($dh.ServerAddress) -> $($dh.DohTemplate)"
+                        if ($dohSeen.Add($dhStr)) { $dohList.Add($dhStr) }
+                    }
+                }
+                $ctx.DohServers = [string[]]$dohList.ToArray()
+            }
+        } catch { $null = $_ }
     } catch { }
 
-    # 2. Actual Egress DNS Resolver (whoami.akamai.net)
+    # 2. Actual Egress DNS Resolver (whoami.akamai.net) + fast reverse PTR (<= 1500ms)
     try {
         $eg = Resolve-DnsName -Name 'whoami.akamai.net' -Type A -QuickTimeout -ErrorAction Stop | Select-Object -First 1 -ExpandProperty IPAddress
         if ($eg) { $ctx.EgressDns = [string]$eg }
@@ -1135,21 +1413,58 @@ function global:Get-ArsenikNetworkContext {
             if ($eg2) { $ctx.EgressDns = [string]$eg2 }
         } catch { }
     }
+    if ($ctx.EgressDns -ne '--') {
+        try {
+            $ptrTask = [System.Net.Dns]::GetHostEntryAsync($ctx.EgressDns)
+            if ($ptrTask.Wait(1500) -and $ptrTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $ptrTask.Result -and $ptrTask.Result.HostName) {
+                $ctx.EgressDnsPtr = [string]$ptrTask.Result.HostName
+            }
+        } catch { $null = $_ }
+    }
 
-    # 3. External IP, Geolocation, ASN, ISP & Cloudflare Edge (/meta with ipinfo fallback)
+    # 3. External IPv4/IPv6, Geolocation, ASN, ISP, Cloudflare Edge & DNS Protocol/PoP (strict <= 1500ms probe caps)
+    $fetchWithTimeout = {
+        param($Client, [string]$Url, [int]$TimeoutMs = 1500, [switch]$AcceptJson, [string]$Referer = '')
+        if (-not $Client -or [string]::IsNullOrWhiteSpace($Url)) { return $null }
+        $cts = [System.Threading.CancellationTokenSource]::new($TimeoutMs)
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
+        try {
+            if ($AcceptJson) {
+                $null = $req.Headers.TryAddWithoutValidation('Accept', 'application/json')
+            }
+            if (-not [string]::IsNullOrWhiteSpace($Referer)) {
+                $null = $req.Headers.TryAddWithoutValidation('Referer', $Referer)
+            }
+            $resp = $Client.SendAsync($req, $cts.Token).GetAwaiter().GetResult()
+            try {
+                if ($resp -and $resp.IsSuccessStatusCode) {
+                    return $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                }
+            } finally {
+                if ($resp) { $resp.Dispose() }
+            }
+        } catch {
+            $null = $_
+        } finally {
+            $req.Dispose()
+            $cts.Dispose()
+        }
+        return $null
+    }
+
     $metaOk = $false
     $metaClient = $HttpClient
     $ownsClient = $false
     try {
         if (-not $metaClient -and ('System.Net.Http.HttpClient' -as [type])) {
-            $metaClient = [System.Net.Http.HttpClient]::new()
-            $metaClient.Timeout = [TimeSpan]::FromSeconds(5)
-            $metaClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')
-            $metaClient.DefaultRequestHeaders.Add('Referer', 'https://speed.cloudflare.com/')
-            $ownsClient = $true
+            $metaClient = New-ArsenikHttpClient -TimeoutSec 5 -PreferHttp2
+            if ($metaClient) {
+                $metaClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')
+                $ownsClient = $true
+            }
         }
         if ($metaClient) {
-            $rawMeta = $metaClient.GetStringAsync('https://speed.cloudflare.com/meta').GetAwaiter().GetResult()
+            $rawMeta = & $fetchWithTimeout $metaClient 'https://speed.cloudflare.com/meta' 1500 -Referer 'https://speed.cloudflare.com/'
             if ($rawMeta -and $rawMeta.Trim().StartsWith('{')) {
                 $m = $rawMeta | ConvertFrom-Json -ErrorAction Stop
                 if ($m -and $m.clientIp) {
@@ -1176,7 +1491,7 @@ function global:Get-ArsenikNetworkContext {
 
     if (-not $metaOk -and $metaClient) {
         try {
-            $rawIp = $metaClient.GetStringAsync('https://ipinfo.io/json').GetAwaiter().GetResult()
+            $rawIp = & $fetchWithTimeout $metaClient 'https://ipinfo.io/json' 1500
             if ($rawIp -and $rawIp.Trim().StartsWith('{')) {
                 $ip = $rawIp | ConvertFrom-Json -ErrorAction Stop
                 if ($ip -and $ip.ip) {
@@ -1191,13 +1506,82 @@ function global:Get-ArsenikNetworkContext {
         } catch { }
     }
 
+    # Fallback External IPv4 via api4.ipify.org (<= 1500ms)
+    if ($ctx.ExternalIp -eq '--' -and $metaClient) {
+        try {
+            $rawV4 = & $fetchWithTimeout $metaClient 'https://api4.ipify.org' 1500
+            if (-not [string]::IsNullOrWhiteSpace($rawV4)) {
+                $parsedV4 = $null
+                if ([System.Net.IPAddress]::TryParse($rawV4.Trim(), [ref]$parsedV4) -and $parsedV4.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
+                    $ctx.ExternalIp = $parsedV4.ToString()
+                }
+            }
+        } catch { }
+    }
+
+    # External IPv6 via api6.ipify.org (<= 1500ms) ONLY when IPv6Enabled is $true
+    if ($ctx.IPv6Enabled -and $metaClient) {
+        try {
+            $rawV6 = & $fetchWithTimeout $metaClient 'https://api6.ipify.org' 1500
+            if (-not [string]::IsNullOrWhiteSpace($rawV6)) {
+                $parsedV6 = $null
+                if ([System.Net.IPAddress]::TryParse($rawV6.Trim(), [ref]$parsedV6) -and $parsedV6.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+                    $ctx.ExternalIpv6 = $parsedV6.ToString()
+                }
+            }
+        } catch { }
+    }
+
+    # Fast DNS Protocol & PoP check via https://test.nextdns.io/ (<= 1500ms, only protocol & server PoP)
+    if ($metaClient) {
+        try {
+            $ndRaw = & $fetchWithTimeout $metaClient 'https://test.nextdns.io/' 1500 -AcceptJson
+            $ndObj = $null
+            if (-not [string]::IsNullOrWhiteSpace($ndRaw)) {
+                if ($ndRaw.Trim().StartsWith('{')) {
+                    $ndObj = $ndRaw | ConvertFrom-Json -ErrorAction SilentlyContinue
+                } else {
+                    $xhrMatch = [regex]::Match($ndRaw, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                    if ($xhrMatch.Success) {
+                        $ndRaw2 = & $fetchWithTimeout $metaClient $xhrMatch.Value 1500 -AcceptJson
+                        if (-not [string]::IsNullOrWhiteSpace($ndRaw2) -and $ndRaw2.Trim().StartsWith('{')) {
+                            $ndObj = $ndRaw2 | ConvertFrom-Json -ErrorAction SilentlyContinue
+                        }
+                    }
+                }
+            }
+            if ($ndObj -and $ndObj.PSObject.Properties['status'] -and $ndObj.status -eq 'ok') {
+                if ($ndObj.PSObject.Properties['protocol'] -and -not [string]::IsNullOrWhiteSpace([string]$ndObj.protocol)) {
+                    $ctx.DnsProtocol = [string]$ndObj.protocol
+                }
+                if ($ndObj.PSObject.Properties['server'] -and -not [string]::IsNullOrWhiteSpace([string]$ndObj.server)) {
+                    $ctx.DnsServerPoP = [string]$ndObj.server
+                }
+            }
+        } catch { }
+    }
+    if ([string]::IsNullOrWhiteSpace($ctx.DnsProtocol) -and $ctx.DohServers.Count -gt 0 -and $ctx.EgressDns -ne '--') {
+        $egPrefix = "$($ctx.EgressDns) ->"
+        if (@($ctx.DohServers | Where-Object { $_.StartsWith($egPrefix, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) {
+            $ctx.DnsProtocol = 'DOH'
+        }
+    }
+
     if ($ownsClient -and $metaClient) { $metaClient.Dispose() }
-    $dnsTxtFinal = "$($ctx.SystemDns) $($ctx.EgressDns)"
-    if ($dnsTxtFinal -match '45\.90\.28\.|45\.90\.30\.|45\.11\.106\.') { $ctx.DnsProvider = 'NextDNS' }
-    elseif ($dnsTxtFinal -match '1\.1\.1\.1|1\.0\.0\.1') { $ctx.DnsProvider = 'Cloudflare' }
-    elseif ($dnsTxtFinal -match '8\.8\.8\.8|8\.8\.4\.4') { $ctx.DnsProvider = 'Google' }
-    elseif ($dnsTxtFinal -match '9\.9\.9\.9|149\.112\.112\.') { $ctx.DnsProvider = 'Quad9' }
-    elseif ($dnsTxtFinal -match '94\.140\.14\.|94\.140\.15\.') { $ctx.DnsProvider = 'AdGuard' }
+
+    # Expanded DnsProvider classification across ALL signals
+    $dnsTxtFinal = (@($ctx.SystemDns) + @($ctx.AllSystemDns) + @($ctx.LocalDnsProxy) + @($ctx.DohServers) + @($ctx.EgressDns) + @($ctx.EgressDnsPtr)) -join ' '
+    if ([regex]::IsMatch($dnsTxtFinal, 'nextdns|45\.90\.28\.|45\.90\.30\.|45\.11\.106\.|185\.40\.106\.|45\.136\.155\.|2a07:a8c0:|2a07:a8c1:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $ctx.DnsProvider = 'NextDNS'
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'cloudflare|one\.one|1\.1\.1\.1|1\.0\.0\.1|2606:4700:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $ctx.DnsProvider = 'Cloudflare'
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'google|8\.8\.8\.8|8\.8\.4\.4|2001:4860:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $ctx.DnsProvider = 'Google'
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'quad9|9\.9\.9\.9|149\.112\.112\.|2620:fe::', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $ctx.DnsProvider = 'Quad9'
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'adguard|94\.140\.14\.|94\.140\.15\.|2a10:50c0:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $ctx.DnsProvider = 'AdGuard'
+    }
     return [pscustomobject]$ctx
 }
 
@@ -1476,9 +1860,17 @@ function global:Invoke-ArsenikFastEngine {
     $fastTokens = [System.Collections.Generic.List[string]]::new()
     try {
         $fHtml = $HttpClient.GetStringAsync('https://fast.com').GetAwaiter().GetResult()
-        if ($fHtml -match 'app-([a-zA-Z0-9]+)\.js') {
-            $jsCode = $HttpClient.GetStringAsync("https://fast.com/$($matches[0])").GetAwaiter().GetResult()
-            if ($jsCode -match 'token:"([a-zA-Z0-9_-]+)"') { $fastTokens.Add($matches[1]) }
+        if (-not [string]::IsNullOrWhiteSpace($fHtml)) {
+            $jsMatch = [regex]::Match($fHtml, '(?:^|["''/])(app-[a-zA-Z0-9_-]+\.js)', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+            if ($jsMatch.Success -and -not [string]::IsNullOrWhiteSpace($jsMatch.Groups[1].Value)) {
+                $jsCode = $HttpClient.GetStringAsync("https://fast.com/$($jsMatch.Groups[1].Value)").GetAwaiter().GetResult()
+                if (-not [string]::IsNullOrWhiteSpace($jsCode)) {
+                    $tokMatch = [regex]::Match($jsCode, 'token\s*:\s*["'']([a-zA-Z0-9_-]+)["'']', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+                    if ($tokMatch.Success -and -not [string]::IsNullOrWhiteSpace($tokMatch.Groups[1].Value)) {
+                        $fastTokens.Add($tokMatch.Groups[1].Value)
+                    }
+                }
+            }
         }
     } catch {
         Write-KaanProfileTrace -Scope 'FastCom' -Message "Fast.com dinamik token alinamadi: $($_.Exception.Message)"
@@ -1495,15 +1887,21 @@ function global:Invoke-ArsenikFastEngine {
     $targets = @()
 
     foreach ($fToken in $fastTokens) {
+        if ([string]::IsNullOrWhiteSpace($fToken)) { continue }
         try {
             $fastApiUrl = "https://api.fast.com/netflix/speedtest/v2?https=true&token=$fToken&urlCount=5"
             $fastJson = $HttpClient.GetStringAsync($fastApiUrl).GetAwaiter().GetResult()
+            if ([string]::IsNullOrWhiteSpace($fastJson)) { continue }
             $fastObj = $fastJson | ConvertFrom-Json -ErrorAction Stop
-            $parsed = @($fastObj.targets)
-            if ($parsed -and $parsed.Count -gt 0) {
-                $targets = $parsed
-                if ($fastObj.client -and $fastObj.client.isp) { $fastClientIsp = [string]$fastObj.client.isp }
-                break
+            if ($fastObj -and $fastObj.PSObject.Properties['targets'] -and $null -ne $fastObj.targets) {
+                $parsed = @($fastObj.targets)
+                if ($parsed.Count -gt 0) {
+                    $targets = $parsed
+                    if ($fastObj.PSObject.Properties['client'] -and $fastObj.client -and $fastObj.client.isp) {
+                        $fastClientIsp = [string]$fastObj.client.isp
+                    }
+                    break
+                }
             }
         } catch {
             Write-KaanProfileTrace -Scope 'FastCom' -Message "Fast.com API sorgusu basarisiz: $($_.Exception.Message)"
@@ -1511,10 +1909,15 @@ function global:Invoke-ArsenikFastEngine {
     }
 
     if ($targets.Count -gt 0) {
-        Write-Host "  * Netflix OCA dugumlerinden 8-akimli gigabit olcumu baslatiliyor (1s isinma + 3.5s olcum)..." -ForegroundColor Gray
-
-        $validTargets = @($targets | Where-Object { -not [string]::IsNullOrWhiteSpace($_.url) })
+        $validTargets = @($targets | Where-Object {
+            if ($null -eq $_ -or -not $_.PSObject.Properties['url'] -or [string]::IsNullOrWhiteSpace([string]$_.url)) { return $false }
+            $parsedUri = $null
+            if (-not [System.Uri]::TryCreate([string]$_.url, [System.UriKind]::Absolute, [ref]$parsedUri)) { return $false }
+            return ($parsedUri.Scheme -eq 'http' -or $parsedUri.Scheme -eq 'https')
+        })
         if ($validTargets.Count -gt 0) {
+            Write-Host "  * Netflix OCA dugumlerinden 8-akimli gigabit olcumu baslatiliyor (1s isinma + 3.5s olcum)..." -ForegroundColor Gray
+
             if ($PSVersionTable.PSEdition -eq 'Desktop') {
                 if ([System.Net.ServicePointManager]::DefaultConnectionLimit -lt 32) {
                     [System.Net.ServicePointManager]::DefaultConnectionLimit = 32
@@ -1529,9 +1932,11 @@ function global:Invoke-ArsenikFastEngine {
             }
 
             $primary = $validTargets[0]
-            $pUri = [System.Uri]$primary.url
-            $fastServerHost = $pUri.Host
-            if ($primary.location) {
+            $pUri = $null
+            if ([System.Uri]::TryCreate([string]$primary.url, [System.UriKind]::Absolute, [ref]$pUri) -and $pUri) {
+                $fastServerHost = $pUri.Host
+            }
+            if ($primary.PSObject.Properties['location'] -and $primary.location) {
                 $locArr = @($primary.location.city, $primary.location.country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                 if ($locArr.Count -gt 0) { $fastServerLoc = ($locArr -join ', ') }
             }
@@ -1541,28 +1946,37 @@ function global:Invoke-ArsenikFastEngine {
             # 8 concurrent time-windowed streaming workers (prevents slow overseas OCA stragglers from skewing throughput)
             $benchReady = Ensure-ArsenikFastBench
 
-            $fastClient = [System.Net.Http.HttpClient]::new()
-            $fastClient.Timeout = [TimeSpan]::FromSeconds(15)
-            $fastClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')
-            try {
-                [string[]]$targetUrlArr = @($validTargets | ForEach-Object { [string]$_.url })
-                if ($benchReady) {
-                    $mbps = [ArsenikFastBenchV2]::MeasureMbps($fastClient, $targetUrlArr, 8, 1000, 3500, $true)
-                    if ($mbps -gt 0) { $fastDlMbps = [math]::Round($mbps, 2) }
-                } else {
-                    # Fallback if Add-Type is blocked
-                    $u0 = $targetUrlArr[0]
-                    $sep0 = if ($u0.Contains('?')) { '&' } else { '?' }
-                    $swFast = [System.Diagnostics.Stopwatch]::StartNew()
-                    $bytes0 = $fastClient.GetByteArrayAsync("${u0}${sep0}range=0-12582911").GetAwaiter().GetResult()
-                    $swFast.Stop()
-                    if ($bytes0.Length -gt 0 -and $swFast.Elapsed.TotalSeconds -gt 0) {
-                        $fastDlMbps = [math]::Round((($bytes0.Length * 8.0) / $swFast.Elapsed.TotalSeconds) / 1000000.0, 2)
+            $fastClient = New-ArsenikHttpClient -TimeoutSec 15 -PreferHttp2:$false
+            if ($fastClient) {
+                $fastClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')
+                try {
+                    [string[]]$targetUrlArr = @($validTargets | ForEach-Object { [string]$_.url } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    if ($targetUrlArr.Count -gt 0) {
+                        if ($benchReady) {
+                            $mbps = [ArsenikFastBenchV2]::MeasureMbps($fastClient, $targetUrlArr, 8, 1000, 3500, $true)
+                            if ($mbps -gt 0) { $fastDlMbps = [math]::Round($mbps, 2) }
+                        } else {
+                            # Fallback if Add-Type is blocked
+                            try {
+                                $u0 = $targetUrlArr[0]
+                                $sep0 = if ($u0.Contains('?')) { '&' } else { '?' }
+                                $swFast = [System.Diagnostics.Stopwatch]::StartNew()
+                                $bytes0 = $fastClient.GetByteArrayAsync("${u0}${sep0}range=0-12582911").GetAwaiter().GetResult()
+                                $swFast.Stop()
+                                if ($bytes0 -and $bytes0.Length -gt 0 -and $swFast.Elapsed.TotalSeconds -gt 0) {
+                                    $fastDlMbps = [math]::Round((($bytes0.Length * 8.0) / $swFast.Elapsed.TotalSeconds) / 1000000.0, 2)
+                                }
+                            } catch {
+                                Write-KaanProfileTrace -Scope 'FastCom' -Message "Fast.com fallback indirme hatasi: $($_.Exception.Message)"
+                            }
+                        }
                     }
+                } finally {
+                    $fastClient.Dispose()
                 }
-            } finally {
-                $fastClient.Dispose()
             }
+        } else {
+            Write-Host "  [!] Fast.com gecerli hedef URL donmedi; test kilitlenmeden devam ediliyor." -ForegroundColor DarkGray
         }
     } else {
         Write-Host "  [!] Fast.com API uclarina ulasilamadi; test kilitlenmeden devam ediliyor." -ForegroundColor DarkGray
@@ -1654,6 +2068,9 @@ function global:Invoke-ArsenikPingZeroEngine {
                 $row.MinMs = ($tcpSamples | Measure-Object -Minimum).Minimum
                 $row.AvgMs = [math]::Round(($tcpSamples | Measure-Object -Average).Average, 1)
                 $row.MaxMs = ($tcpSamples | Measure-Object -Maximum).Maximum
+                $tcpP95Raw = Get-KaanProfilePercentile -Values $tcpSamples.ToArray() -Percentile 0.95
+                $tcpP95 = if ($null -ne $tcpP95Raw) { [math]::Round($tcpP95Raw, 1) } else { $null }
+                $row | Add-Member -NotePropertyName 'P95Ms' -NotePropertyValue $tcpP95 -Force
                 if ($tcpSamples.Count -gt 1) {
                     $tDiffs = for ($k = 1; $k -lt $tcpSamples.Count; $k++) { [math]::Abs($tcpSamples[$k] - $tcpSamples[$k - 1]) }
                     $row.JitterMs = [math]::Round(($tDiffs | Measure-Object -Average).Average, 1)
@@ -1663,13 +2080,14 @@ function global:Invoke-ArsenikPingZeroEngine {
     }
 
     if (-not $Quiet) {
-        Write-Host ("  {0,-24} {1,-16} {2,7} {3,7} {4,7} {5,8} {6,6}" -f 'HEDEF', 'ADRES', 'MIN', 'ORT', 'MAKS', 'JITTER', 'KAYIP') -ForegroundColor Gray
-        Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 78)) -ForegroundColor DarkGray
+        Write-Host ("  {0,-24} {1,-16} {2,7} {3,7} {4,7} {5,7} {6,8} {7,6}" -f 'HEDEF', 'ADRES', 'MIN', 'ORT', 'P95', 'MAKS', 'JITTER', 'KAYIP') -ForegroundColor Gray
+        Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 86)) -ForegroundColor DarkGray
         $fmt = { param($v) if ($null -eq $v) { '--' } else { '{0:0.#}' -f $v } }
         foreach ($row in $latency) {
             $color = if ($row.Replies -eq 0) { 'Red' } elseif ($row.LossPct -gt 0 -or $row.JitterMs -gt 10) { 'Yellow' } else { 'Green' }
             $dispName = if ($row.Protocol -eq 'TCP') { "$($row.Name) [TCP]" } else { $row.Name }
-            Write-Host ("  {0,-24} {1,-16} {2,7} {3,7} {4,7} {5,8} {6,5}%" -f (Format-ArsenikTruncate -Text $dispName -MaxLength 24), $row.Address, (& $fmt $row.MinMs), (& $fmt $row.AvgMs), (& $fmt $row.MaxMs), (& $fmt $row.JitterMs), $row.LossPct) -ForegroundColor $color
+            $rowP95 = if ($row.PSObject.Properties['P95Ms']) { $row.P95Ms } else { $null }
+            Write-Host ("  {0,-24} {1,-16} {2,7} {3,7} {4,7} {5,7} {6,8} {7,5}%" -f (Format-ArsenikTruncate -Text $dispName -MaxLength 24), $row.Address, (& $fmt $row.MinMs), (& $fmt $row.AvgMs), (& $fmt $rowP95), (& $fmt $row.MaxMs), (& $fmt $row.JitterMs), $row.LossPct) -ForegroundColor $color
         }
     }
 
@@ -1683,6 +2101,7 @@ function global:Invoke-ArsenikPingZeroEngine {
     $lowestPing = if ($best) { $best.MinMs } else { 9999.0 }
     $avgGamePing = if ($remote.Count) { [math]::Round(($remote | Measure-Object -Property AvgMs -Average).Average, 1) } else { 0.0 }
     $gameJitter = if ($best -and $null -ne $best.JitterMs) { $best.JitterMs } else { 0.0 }
+    $bestP95 = if ($best -and $best.PSObject.Properties['P95Ms']) { $best.P95Ms } else { $null }
 
     $gradePing = if ($best) { $best.AvgMs } else { 9999.0 }
     $gamingGrade = if ($gradePing -lt 25) { 'Kusursuz (E-Spor / Turnuva Duzeyi)' }
@@ -1695,6 +2114,7 @@ function global:Invoke-ArsenikPingZeroEngine {
         Engine          = 'PingZero Parallel Latency Engine'
         BestPingMs      = $lowestPing
         BestAvgMs       = if ($best) { $best.AvgMs } else { 0.0 }
+        BestP95Ms       = $bestP95
         BestHub         = if ($best) { $best.Name } else { '' }
         AvgPingMs       = $avgGamePing
         JitterMs        = $gameJitter
@@ -1739,6 +2159,9 @@ function global:Show-ArsenikSpeedHistory {
     $dlVals = [System.Collections.Generic.List[double]]::new()
     $ulVals = [System.Collections.Generic.List[double]]::new()
     $pingVals = [System.Collections.Generic.List[double]]::new()
+    $gradeOrder = @('A+', 'A', 'B', 'C', 'D', 'F')
+    $gradeCounts = [ordered]@{}
+    foreach ($gk in $gradeOrder) { $gradeCounts[$gk] = 0 }
     foreach ($r in $records) {
         $tsStr = try { ([DateTime]::Parse($r.Timestamp)).ToString('yyyy-MM-dd HH:mm') } catch { [string]$r.Timestamp }
         $dlStr = if ($null -ne $r.DownloadMbps) { "{0,7:N1} Mbps" -f [double]$r.DownloadMbps } else { '         -- ' }
@@ -1750,26 +2173,40 @@ function global:Show-ArsenikSpeedHistory {
         if ($null -ne $r.DownloadMbps) { $dlVals.Add([double]$r.DownloadMbps) }
         if ($null -ne $r.UploadMbps) { $ulVals.Add([double]$r.UploadMbps) }
         if ($null -ne $r.PingMs) { $pingVals.Add([double]$r.PingMs) }
+        if ($gRaw -ne '--' -and $gRaw -ne 'Olculemedi') {
+            if ($gradeCounts.Contains($gRaw)) { $gradeCounts[$gRaw]++ } else { $gradeCounts[$gRaw] = 1 }
+        }
         Write-Host ("  {0}{1,-19}{2} {3,-7} {4}{5,12}{2} {6}{7,12}{2} {8,9} {9}" -f $t.Text, $tsStr, $t.Reset, $r.Mode, $t.Cyan, $dlStr, $t.Purple, $ulStr, $pStr, $gBadge)
     }
 
-    if ($dlVals.Count -gt 0 -or $pingVals.Count -gt 0) {
+    $gradeDistParts = @(foreach ($kv in $gradeCounts.GetEnumerator()) {
+        if ($kv.Value -gt 0) {
+            $dLvl = switch ($kv.Key) { 'A+' { 'OK' } 'A' { 'OK' } 'B' { 'Info' } 'C' { 'Warn' } 'D' { 'Warn' } 'F' { 'Err' } default { 'Skip' } }
+            "{0} x{1}" -f (Format-ArsenikBadge -Text $kv.Key -Level $dLvl), $kv.Value
+        }
+    })
+    if ($dlVals.Count -gt 0 -or $ulVals.Count -gt 0 -or $pingVals.Count -gt 0 -or $gradeDistParts.Count -gt 0) {
         Write-ArsenikSection -Title 'TREND OZETI (MIN / ORT / MAKS)' -Accent 'Blue'
         if ($dlVals.Count -gt 0) {
             $dlStats = $dlVals | Measure-Object -Minimum -Average -Maximum
-            Write-ArsenikKV -Key 'Indirme (Mbps)' -Value ("Min: {0:N1} | Ort: {1:N1} | Maks: {2:N1}" -f $dlStats.Minimum, $dlStats.Average, $dlStats.Maximum) -ValueColor 'Cyan'
             $sparkDl = Format-ArsenikSparkline -Values $dlVals.ToArray()
+            Write-ArsenikKV -Key 'Indirme (Mbps)' -Value ("Min: {0:N1} | Ort: {1:N1} | Maks: {2:N1}" -f $dlStats.Minimum, $dlStats.Average, $dlStats.Maximum) -ValueColor 'Cyan'
             if ($sparkDl) { Write-ArsenikKV -Key 'Indirme Trendi' -Value $sparkDl -ValueColor 'Cyan' }
         }
         if ($ulVals.Count -gt 0) {
             $ulStats = $ulVals | Measure-Object -Minimum -Average -Maximum
+            $sparkUl = Format-ArsenikSparkline -Values $ulVals.ToArray()
             Write-ArsenikKV -Key 'Yukleme (Mbps)' -Value ("Min: {0:N1} | Ort: {1:N1} | Maks: {2:N1}" -f $ulStats.Minimum, $ulStats.Average, $ulStats.Maximum) -ValueColor 'Purple'
+            if ($sparkUl) { Write-ArsenikKV -Key 'Yukleme Trendi' -Value $sparkUl -ValueColor 'Purple' }
         }
         if ($pingVals.Count -gt 0) {
             $pStats = $pingVals | Measure-Object -Minimum -Average -Maximum
-            Write-ArsenikKV -Key 'Ping (ms)' -Value ("Min: {0:N1} | Ort: {1:N1} | Maks: {2:N1}" -f $pStats.Minimum, $pStats.Average, $pStats.Maximum) -ValueColor 'Green'
             $sparkP = Format-ArsenikSparkline -Values $pingVals.ToArray()
+            Write-ArsenikKV -Key 'Ping (ms)' -Value ("Min: {0:N1} | Ort: {1:N1} | Maks: {2:N1}" -f $pStats.Minimum, $pStats.Average, $pStats.Maximum) -ValueColor 'Green'
             if ($sparkP) { Write-ArsenikKV -Key 'Ping Trendi' -Value $sparkP -ValueColor 'Amber' }
+        }
+        if ($gradeDistParts.Count -gt 0) {
+            Write-ArsenikKV -Key 'Bufferbloat Notu' -Value ($gradeDistParts -join '  ') -ValueColor 'Text'
         }
         Write-ArsenikSectionEnd
     }
@@ -1847,33 +2284,63 @@ function global:hiz-capraz {
     $useCooldown = ($CooldownSec -gt 0) -and ($activeEngineCount -gt 1)
 
     try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { $null = $_ }
-    $httpClient = $null
-    if ('System.Net.Http.HttpClient' -as [type]) {
-        $httpClient = [System.Net.Http.HttpClient]::new()
-        $httpClient.Timeout = [TimeSpan]::FromSeconds(60)
+    $httpClient = New-ArsenikHttpClient -TimeoutSec 60 -PreferHttp2:$false
+    if ($httpClient) {
         $httpClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')
         $httpClient.DefaultRequestHeaders.Add('Referer', 'https://speed.cloudflare.com/')
     }
 
     try {
         # 0. AG KIMLIGI, LOKASYON & DNS
-        $netCtx = Get-ArsenikNetworkContext -HttpClient $httpClient
+        $netCtx = Get-ArsenikNetworkContext
         if ($netCtx) {
             Write-ArsenikSection -Title 'AG KIMLIGI & DNS' -Accent 'Blue'
             $sepDot = [char]0x00B7
             $locStr = @($netCtx.City, $netCtx.Region, $netCtx.Country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne '--' }) -join ', '
             if ([string]::IsNullOrWhiteSpace($locStr)) { $locStr = '--' }
+            $wanStr = if (-not [string]::IsNullOrWhiteSpace($netCtx.ExternalIpv6)) { "{0} | IPv6: {1}" -f $netCtx.ExternalIp, $netCtx.ExternalIpv6 } else { $netCtx.ExternalIp }
             $ispStr = if ($netCtx.ASN) { "{0} $sepDot {1}" -f $netCtx.ASN, $netCtx.ISP } else { $netCtx.ISP }
-            $nicStr = "{0} [{1}] $sepDot {2} $sepDot {3} -> {4}" -f $netCtx.AdapterName, $netCtx.Medium, $netCtx.LinkSpeed, $netCtx.LocalIp, $netCtx.Gateway
+            $nicStr = "{0} [{1}] $sepDot {2}" -f $netCtx.AdapterName, $netCtx.Medium, $netCtx.LinkSpeed
+            $localDisp = if (-not [string]::IsNullOrWhiteSpace($netCtx.LocalIpCidr) -and $netCtx.LocalIpCidr -ne '--') { $netCtx.LocalIpCidr } else { $netCtx.LocalIp }
+            $localGwStr = "{0} -> {1}" -f $localDisp, $netCtx.Gateway
+            $sysDnsStr = if (-not [string]::IsNullOrWhiteSpace($netCtx.LocalDnsProxy)) { "{0} [{1}]" -f $netCtx.SystemDns, $netCtx.LocalDnsProxy } else { $netCtx.SystemDns }
+            $allSysDnsJoined = if ($netCtx.AllSystemDns -and @($netCtx.AllSystemDns).Count -gt 0) { @($netCtx.AllSystemDns) -join ', ' } else { '' }
+            $egMetaParts = @($netCtx.EgressDnsPtr, $netCtx.DnsProvider, $netCtx.DnsProtocol, $netCtx.DnsServerPoP | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $dnsOutStr = if ($egMetaParts.Count -gt 0) { "{0} ({1})" -f $netCtx.EgressDns, ($egMetaParts -join " $sepDot ") } else { $netCtx.EgressDns }
             $edgeStr = if ($netCtx.ColoIata) { "{0} ({1}, {2})" -f $netCtx.ColoIata, $netCtx.ColoCity, $netCtx.ColoCountry } else { '--' }
-            $dnsOutStr = "{0} ({1})" -f $netCtx.EgressDns, $netCtx.DnsProvider
-            Write-ArsenikKV -Key 'Dis IP'          -Value $netCtx.ExternalIp -ValueColor 'Cyan'
-            Write-ArsenikKV -Key 'Lokasyon'        -Value $locStr            -ValueColor 'Text'
-            Write-ArsenikKV -Key 'ISS / ASN'       -Value $ispStr            -ValueColor 'Text'
-            Write-ArsenikKV -Key 'Bagdastirici'    -Value $nicStr            -ValueColor 'Muted'
-            Write-ArsenikKV -Key 'Sistem DNS'      -Value $netCtx.SystemDns  -ValueColor 'Amber'
-            Write-ArsenikKV -Key 'Cikis DNS'       -Value $dnsOutStr         -ValueColor 'Green'
-            Write-ArsenikKV -Key 'Cloudflare Edge' -Value $edgeStr           -ValueColor 'Purple'
+            $protoStr = if (-not [string]::IsNullOrWhiteSpace($netCtx.HttpProtocol)) { $netCtx.HttpProtocol } else { '--' }
+            $mtuStr   = if ($null -ne $netCtx.MtuBytes) { "$($netCtx.MtuBytes) B" } else { '--' }
+            $ipv6Str  = if ($netCtx.IPv6Enabled -and $netCtx.IPv6Address) { "Aktif ($($netCtx.IPv6Address))" } else { 'Yok (IPv4)' }
+
+            Write-ArsenikKV -Key 'Dis IP (WAN)'     -Value $wanStr     -ValueColor 'Cyan'
+            Write-ArsenikKV -Key 'Lokasyon'         -Value $locStr     -ValueColor 'Text'
+            Write-ArsenikKV -Key 'ISS / ASN'        -Value $ispStr     -ValueColor 'Text'
+            Write-ArsenikKV -Key 'Bagdastirici'     -Value $nicStr     -ValueColor 'Muted'
+            Write-ArsenikKV -Key 'Yerel IP / Gecit' -Value $localGwStr -ValueColor 'Cyan'
+            $otherLocalIps = @($netCtx.AllLocalIps | Where-Object { $_ -and (-not $_.StartsWith("$localDisp ", [StringComparison]::OrdinalIgnoreCase)) -and ($_ -ne $localDisp) })
+            if ($otherLocalIps.Count -gt 0) {
+                Write-ArsenikKV -Key 'Diger Yerel IP' -Value $otherLocalIps[0] -ValueColor 'Muted'
+                for ($li = 1; $li -lt $otherLocalIps.Count; $li++) {
+                    Write-ArsenikKV -Key ' ' -Value $otherLocalIps[$li] -ValueColor 'Muted'
+                }
+            }
+            if ($netCtx.AllGateways -and @($netCtx.AllGateways).Count -gt 1) {
+                Write-ArsenikKV -Key 'Tum Gecitler' -Value (@($netCtx.AllGateways) -join ', ') -ValueColor 'Muted'
+            }
+            Write-ArsenikKV -Key 'Sistem DNS'       -Value $sysDnsStr  -ValueColor 'Amber'
+            if ($allSysDnsJoined -and $allSysDnsJoined -ne $netCtx.SystemDns) {
+                Write-ArsenikKV -Key 'Tum Sistem DNS' -Value $allSysDnsJoined -ValueColor 'Amber'
+            }
+            if ($netCtx.DohServers -and @($netCtx.DohServers).Count -gt 0) {
+                $dohArr = @($netCtx.DohServers)
+                Write-ArsenikKV -Key 'DoH Sunuculari' -Value $dohArr[0] -ValueColor 'Cyan'
+                for ($di = 1; $di -lt $dohArr.Count; $di++) {
+                    Write-ArsenikKV -Key ' ' -Value $dohArr[$di] -ValueColor 'Cyan'
+                }
+            }
+            Write-ArsenikKV -Key 'Cikis DNS'        -Value $dnsOutStr  -ValueColor 'Green'
+            Write-ArsenikKV -Key 'Cloudflare Edge'  -Value $edgeStr    -ValueColor 'Purple'
+            Write-ArsenikKV -Key 'Protokol / MTU'   -Value ("{0} $sepDot MTU {1} $sepDot IPv6: {2}" -f $protoStr, $mtuStr, $ipv6Str) -ValueColor 'Text'
             Write-ArsenikSectionEnd
         }
 
@@ -2047,7 +2514,8 @@ function global:hiz-capraz {
             $pingResult = Invoke-ArsenikPingZeroEngine -Count $pzCount -Quiet:($Quick -and -not $runAll)
             if ($pingResult.Status -eq 'Success') {
                 if (-not ($Quick -and -not $runAll)) {
-                    Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms, jitter +-{2} ms" -f $pingResult.BestHub, $pingResult.BestAvgMs, $pingResult.JitterMs) -ValueColor 'Green'
+                    $pzP95Str = if ($null -ne $pingResult.BestP95Ms) { ", P95 $($pingResult.BestP95Ms) ms" } else { '' }
+                    Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $pingResult.BestHub, $pingResult.BestAvgMs, $pzP95Str, $pingResult.JitterMs) -ValueColor 'Green'
                     Write-ArsenikKV -Key 'E-Spor Durumu' -Value $pingResult.GamingGrade -ValueColor 'Cyan'
                 }
             } else {
@@ -2081,6 +2549,22 @@ function global:hiz-capraz {
         if ($libreResult -and $libreResult.UploadMbps -gt 0) { [double]$libreResult.UploadMbps }
     )
     $consensusUl = if ($ulValsList.Count -gt 0) { [math]::Round((Get-KaanProfilePercentile -Values $ulValsList -Percentile 0.5), 2) } else { $null }
+
+    $peerRatio = $null
+    if ($ooklaResult -and $ooklaResult.DownloadMbps -and $cfResult -and $cfResult.DownloadMbps) {
+        $peerRatio = [math]::Round(([double]$cfResult.DownloadMbps / [double]$ooklaResult.DownloadMbps) * 100.0, 0)
+    }
+    $bwEnginesOk = @($ooklaResult, $cfResult, $libreResult, $fastResult | Where-Object { $_ -and $_.Status -eq 'Success' -and $_.DownloadMbps -gt 0 }).Count
+    $no429 = -not ($cfResult -and $cfResult.RateLimited)
+    $noLoss = (-not $ooklaResult) -or ($ooklaResult.PacketLoss -le 0.5)
+    $agreeOk = ($null -eq $peerRatio) -or ($peerRatio -ge 75 -and $peerRatio -le 130)
+    $confLabel = if ($bwEnginesOk -ge 2 -and ($no429 -or $libreResult) -and $noLoss -and $agreeOk) { 'DOGRULANDI' } elseif ($bwEnginesOk -ge 1) { 'ORTA' } else { 'TEKRAR OLCUN' }
+
+    $spreadPct = $null
+    if ($validDlList.Count -ge 2 -and $null -ne $consensusDl -and $consensusDl -gt 0) {
+        $dlMinMax = $validDlList | Measure-Object -Minimum -Maximum
+        $spreadPct = [math]::Round((([double]$dlMinMax.Maximum - [double]$dlMinMax.Minimum) / [double]$consensusDl) * 100.0, 1)
+    }
 
     if ($runAll) {
         Write-ArsenikBanner -Title "5'LI CAPRAZ DOGRULAMA AG KALITESI VE PERFORMANS TABLOSU" -Accent 'Cyan' -Width 88
@@ -2127,9 +2611,16 @@ function global:hiz-capraz {
         }
 
         Write-ArsenikSection -Title 'SENTEZ & DOGRULUK DENETIMI' -Accent 'Blue'
+        if ($netCtx) {
+            $recapLocal = if (-not [string]::IsNullOrWhiteSpace($netCtx.LocalIpCidr) -and $netCtx.LocalIpCidr -ne '--') { $netCtx.LocalIpCidr } else { $netCtx.LocalIp }
+            $recapDnsTag = @($netCtx.DnsProvider, $netCtx.DnsProtocol | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' '
+            $recapDns = if ($recapDnsTag) { "$($netCtx.SystemDns) -> $($netCtx.EgressDns) ($recapDnsTag)" } else { "$($netCtx.SystemDns) -> $($netCtx.EgressDns)" }
+            Write-ArsenikKV -Key 'IP / DNS' -KeyWidth 20 -Value ("Dis IP: {0} | Yerel: {1} | DNS: {2}" -f $netCtx.ExternalIp, $recapLocal, $recapDns) -ValueColor 'Cyan'
+        }
         if ($null -ne $consensusDl) {
             $ulConsStr = if ($null -ne $consensusUl) { " | {0} Mbps yukleme" -f $consensusUl } else { '' }
-            Write-ArsenikKV -Key 'Konsensus Hiz' -KeyWidth 20 -Value ("{0} Mbps indirme{1} (medyan)" -f $consensusDl, $ulConsStr) -ValueColor 'Cyan'
+            $spStr = if ($null -ne $spreadPct) { " | Sapma: %{0}" -f $spreadPct } else { '' }
+            Write-ArsenikKV -Key 'Konsensus Hiz' -KeyWidth 20 -Value ("{0} Mbps indirme{1} (medyan{2})" -f $consensusDl, $ulConsStr, $spStr) -ValueColor 'Cyan'
         }
         if ($ooklaResult -and $ooklaResult.DownloadMbps) {
             Write-ArsenikKV -Key 'Ham Kapasite' -KeyWidth 20 -Value ("{0} Mbps indirme ({1})" -f $ooklaResult.DownloadMbps, $ooklaResult.ISP) -ValueColor 'Green'
@@ -2145,9 +2636,7 @@ function global:hiz-capraz {
                 Write-ArsenikKV -Key 'Fiziksel Hat' -KeyWidth 20 -Value ("{0} [{1}] kullanim %{2:N1}" -f $netCtx.LinkSpeed, $netCtx.Medium, $linkPct) -ValueColor 'Text'
             }
         }
-        $peerRatio = $null
-        if ($ooklaResult -and $ooklaResult.DownloadMbps -and $cfResult -and $cfResult.DownloadMbps) {
-            $peerRatio = [math]::Round(([double]$cfResult.DownloadMbps / [double]$ooklaResult.DownloadMbps) * 100.0, 0)
+        if ($null -ne $peerRatio) {
             $peerNote = if ($peerRatio -ge 80) { "Tutarli (%{0} Cloudflare/Ookla eslesmesi)" -f $peerRatio } else { "Yurtdisi/Peering dususu (%{0} Cloudflare/Ookla)" -f $peerRatio }
             Write-ArsenikKV -Key 'Peering Tutarlilik' -KeyWidth 20 -Value $peerNote -ValueColor $(if ($peerRatio -ge 80) { 'Green' } else { 'Amber' })
         }
@@ -2179,11 +2668,6 @@ function global:hiz-capraz {
         }
 
         # Measurement Confidence Audit
-        $bwEnginesOk = @($ooklaResult, $cfResult, $libreResult, $fastResult | Where-Object { $_ -and $_.Status -eq 'Success' -and $_.DownloadMbps -gt 0 }).Count
-        $no429 = -not ($cfResult -and $cfResult.RateLimited)
-        $noLoss = (-not $ooklaResult) -or ($ooklaResult.PacketLoss -le 0.5)
-        $agreeOk = ($null -eq $peerRatio) -or ($peerRatio -ge 75 -and $peerRatio -le 130)
-        $confLabel = if ($bwEnginesOk -ge 2 -and ($no429 -or $libreResult) -and $noLoss -and $agreeOk) { 'DOGRULANDI' } elseif ($bwEnginesOk -ge 1) { 'ORTA' } else { 'TEKRAR OLCUN' }
         $confLevel = if ($confLabel -eq 'DOGRULANDI') { 'OK' } elseif ($confLabel -eq 'ORTA') { 'Warn' } else { 'Err' }
         $confBadge = Format-ArsenikBadge -Text $confLabel -Level $confLevel
         $confDetail = "{0} hiz motoru | Sogutma: {1}s | HTTP 429: {2}" -f $bwEnginesOk, $CooldownSec, $(if ($no429) { 'Yok' } else { 'Var (Yedeklendi)' })
@@ -2203,7 +2687,7 @@ function global:hiz-capraz {
 
         Write-ArsenikKV -Key 'Rekabetci Oyun'    -KeyWidth 20 -Value ("{0} (Ping: {1} ms, Bufferbloat: {2})" -f (Format-ArsenikBadge -Text $gameRate[0] -Level $gameRate[1]), $gamePingVal, $(if ($wfDispGrade) { $wfDispGrade } else { '--' })) -ValueColor 'Text'
         Write-ArsenikKV -Key '4K/8K Yayin Izleme' -KeyWidth 20 -Value ("{0} (Netflix OCA / CDN: {1} Mbps)" -f (Format-ArsenikBadge -Text $streamRate[0] -Level $streamRate[1]), $streamVal) -ValueColor 'Text'
-        Write-ArsenikKV -Key 'GoruntuluToplanti'  -KeyWidth 20 -Value ("{0} (Jitter: +-{1} ms, Yuk Kalitesi: {2})" -f (Format-ArsenikBadge -Text $meetRate[0] -Level $meetRate[1]), $baseJit, $(if ($wfDispGrade) { $wfDispGrade } else { '--' })) -ValueColor 'Text'
+        Write-ArsenikKV -Key 'Goruntulu Toplanti' -KeyWidth 20 -Value ("{0} (Jitter: +-{1} ms, Yuk Kalitesi: {2})" -f (Format-ArsenikBadge -Text $meetRate[0] -Level $meetRate[1]), $baseJit, $(if ($wfDispGrade) { $wfDispGrade } else { '--' })) -ValueColor 'Text'
         Write-ArsenikKV -Key 'Canli Yayin/Bulut'  -KeyWidth 20 -Value ("{0} (Yukleme: {1} Mbps)" -f (Format-ArsenikBadge -Text $broadRate[0] -Level $broadRate[1]), $ulVal) -ValueColor 'Text'
     }
 
@@ -2211,6 +2695,10 @@ function global:hiz-capraz {
         Write-ArsenikSection -Title 'HIZLI CAPRAZ OZET - hiz-capraz -Quick' -Accent 'Cyan'
         if ($netCtx) {
             Write-ArsenikKV -Key 'ISS / Edge' -Value ("{0} | CF Edge: {1}" -f $netCtx.ISP, $(if ($netCtx.ColoIata) { $netCtx.ColoIata } else { '--' })) -ValueColor 'Muted'
+            $qLocal = if (-not [string]::IsNullOrWhiteSpace($netCtx.LocalIpCidr) -and $netCtx.LocalIpCidr -ne '--') { $netCtx.LocalIpCidr } else { $netCtx.LocalIp }
+            $qDnsTag = @($netCtx.DnsProvider, $netCtx.DnsProtocol | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' '
+            $qDns = if ($qDnsTag) { "$($netCtx.SystemDns) -> $($netCtx.EgressDns) ($qDnsTag)" } else { "$($netCtx.SystemDns) -> $($netCtx.EgressDns)" }
+            Write-ArsenikKV -Key 'IP / DNS' -Value ("Dis IP: {0} | Yerel: {1} | DNS: {2}" -f $netCtx.ExternalIp, $qLocal, $qDns) -ValueColor 'Cyan'
         }
         if ($cfResult) {
             Write-ArsenikKV -Key 'Indirme / Yukleme' -Value ("{0} Mbps indirme | {1} Mbps yukleme" -f $cfResult.DownloadMbps, $cfResult.UploadMbps) -ValueColor 'Cyan'
@@ -2222,7 +2710,8 @@ function global:hiz-capraz {
             Write-ArsenikKV -Key 'Bufferbloat' -Value ("{0} (Indirme: {1}, Yukleme: {2})" -f (Format-ArsenikBadge -Text $qGrade -Level $qLvl), $waveformResult.DownloadDeltaMs, $waveformResult.UploadDeltaMs) -ValueColor 'Amber'
         }
         if ($pingResult -and $pingResult.Status -eq 'Success') {
-            Write-ArsenikKV -Key 'Oyun Ping' -Value ("{0} ms ({1}) | {2}" -f $pingResult.BestAvgMs, $pingResult.BestHub, $pingResult.GamingGrade) -ValueColor 'Green'
+            $qP95Str = if ($null -ne $pingResult.BestP95Ms) { ", P95 $($pingResult.BestP95Ms) ms" } else { '' }
+            Write-ArsenikKV -Key 'Oyun Ping' -Value ("{0} ms{1} ({2}) | {3}" -f $pingResult.BestAvgMs, $qP95Str, $pingResult.BestHub, $pingResult.GamingGrade) -ValueColor 'Green'
         }
         Write-ArsenikSectionEnd
     }
@@ -2272,7 +2761,7 @@ function global:hiz-capraz {
                     DeltaDownMs  = if ($waveformResult) { $waveformResult.DeltaDown } else { $null }
                     DeltaUpMs    = if ($waveformResult) { $waveformResult.DeltaUp } else { $null }
                     Grade        = $rawGrade
-                    Confidence   = if ($runAll) { $confLabel } else { 'QUICK' }
+                    Confidence   = if ($Quick -and -not $runAll) { 'QUICK' } else { $confLabel }
                     ISP          = if ($netCtx) { $netCtx.ISP } else { $null }
                 } | ConvertTo-Json -Compress
                 [System.IO.File]::AppendAllText($histFile, ($rec + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
@@ -2281,13 +2770,16 @@ function global:hiz-capraz {
         if ($runAll) { Write-ArsenikSectionEnd; Write-Host '' }
     }
 
-    $bwOkExport = @($ooklaResult, $cfResult, $libreResult, $fastResult | Where-Object { $_ -and $_.Status -eq 'Success' -and $_.DownloadMbps -gt 0 }).Count
     $outObj = [pscustomobject]@{
         NetworkContext = $netCtx
         CooldownSec    = $CooldownSec
         ConsensusDl    = $consensusDl
         ConsensusUl    = $consensusUl
-        Confidence     = if ($bwOkExport -ge 2 -and (-not ($cfResult -and $cfResult.RateLimited) -or $libreResult)) { 'DOGRULANDI' } elseif ($bwOkExport -ge 1) { 'ORTA' } else { 'TEKRAR OLCUN' }
+        SpreadPct      = $spreadPct
+        Confidence     = $confLabel
+        Protocol       = if ($netCtx -and -not [string]::IsNullOrWhiteSpace($netCtx.HttpProtocol)) { $netCtx.HttpProtocol } else { $null }
+        IPv6Enabled    = if ($netCtx) { [bool]$netCtx.IPv6Enabled } else { $false }
+        MtuBytes       = if ($netCtx) { $netCtx.MtuBytes } else { $null }
         Waveform       = $waveformResult
         Ookla          = $ooklaResult
         Cloudflare     = $cfResult
@@ -2735,7 +3227,8 @@ function global:pingzero {
     Write-ArsenikBanner -Title 'PINGZERO | Rekabetci Oyun & DNS Gecikme Testi' -Accent 'Amber'
     $res = Invoke-ArsenikPingZeroEngine -Count $Count
     if ($res.Status -eq 'Success') {
-        Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms, jitter +-{2} ms" -f $res.BestHub, $res.BestAvgMs, $res.JitterMs) -ValueColor 'Green'
+        $p95Note = if ($null -ne $res.BestP95Ms) { ", P95 $($res.BestP95Ms) ms" } else { '' }
+        Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $res.BestHub, $res.BestAvgMs, $p95Note, $res.JitterMs) -ValueColor 'Green'
         Write-ArsenikKV -Key 'E-Spor Durumu' -Value $res.GamingGrade -ValueColor 'Cyan'
     } else {
         Write-Host "  Uzak hedeflerin hicbiri ICMP yanitlamadi." -ForegroundColor Yellow
@@ -2893,19 +3386,52 @@ function global:myip {
     $ctx = Get-ArsenikNetworkContext
     $sepDot = [char]0x00B7
     $locStr = @($ctx.City, $ctx.Region, $ctx.Country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne '--' }) -join ', '
+    $wanStr = if (-not [string]::IsNullOrWhiteSpace($ctx.ExternalIpv6)) { "{0} | IPv6: {1}" -f $ctx.ExternalIp, $ctx.ExternalIpv6 } else { $ctx.ExternalIp }
     $ispStr = if ($ctx.ASN) { "{0} $sepDot {1}" -f $ctx.ASN, $ctx.ISP } else { $ctx.ISP }
-    $nicStr = "{0} $sepDot {1} $sepDot {2} -> {3}" -f $ctx.AdapterName, $ctx.LinkSpeed, $ctx.LocalIp, $ctx.Gateway
+    $nicStr = "{0} [{1}] $sepDot {2}" -f $ctx.AdapterName, $ctx.Medium, $ctx.LinkSpeed
+    $localDisp = if (-not [string]::IsNullOrWhiteSpace($ctx.LocalIpCidr) -and $ctx.LocalIpCidr -ne '--') { $ctx.LocalIpCidr } else { $ctx.LocalIp }
+    $localGwStr = "{0} -> {1}" -f $localDisp, $ctx.Gateway
+    $sysDnsStr = if (-not [string]::IsNullOrWhiteSpace($ctx.LocalDnsProxy)) { "{0} [{1}]" -f $ctx.SystemDns, $ctx.LocalDnsProxy } else { $ctx.SystemDns }
+    $allSysDnsJoined = if ($ctx.AllSystemDns -and @($ctx.AllSystemDns).Count -gt 0) { @($ctx.AllSystemDns) -join ', ' } else { '' }
+    $egMetaParts = @($ctx.EgressDnsPtr, $ctx.DnsProvider, $ctx.DnsProtocol, $ctx.DnsServerPoP | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $dnsOutStr = if ($egMetaParts.Count -gt 0) { "{0} ({1})" -f $ctx.EgressDns, ($egMetaParts -join " $sepDot ") } else { $ctx.EgressDns }
+    $protoStr = if (-not [string]::IsNullOrWhiteSpace($ctx.HttpProtocol)) { $ctx.HttpProtocol } else { '--' }
+    $mtuStr   = if ($null -ne $ctx.MtuBytes) { "$($ctx.MtuBytes) B" } else { '--' }
+    $ipv6Str  = if ($ctx.IPv6Enabled -and $ctx.IPv6Address) { "Aktif ($($ctx.IPv6Address))" } else { 'Yok (IPv4)' }
 
     Write-ArsenikSection -Title 'AG & IP KIMLIGI' -Accent 'Cyan'
-    Write-ArsenikKV -Key 'Dis IP (WAN)'    -Value $ctx.ExternalIp -ValueColor 'Green'
-    Write-ArsenikKV -Key 'Lokasyon'        -Value $(if ($locStr) { $locStr } else { '--' }) -ValueColor 'Text'
-    Write-ArsenikKV -Key 'ISS / ASN'       -Value $ispStr -ValueColor 'Text'
-    Write-ArsenikKV -Key 'Bagdastirici'    -Value $nicStr -ValueColor 'Cyan'
-    Write-ArsenikKV -Key 'Sistem DNS'      -Value $ctx.SystemDns -ValueColor 'Amber'
-    Write-ArsenikKV -Key 'Cikis DNS'       -Value $ctx.EgressDns -ValueColor 'Green'
+    Write-ArsenikKV -Key 'Dis IP (WAN)'     -Value $wanStr -ValueColor 'Green'
+    Write-ArsenikKV -Key 'Lokasyon'         -Value $(if ($locStr) { $locStr } else { '--' }) -ValueColor 'Text'
+    Write-ArsenikKV -Key 'ISS / ASN'        -Value $ispStr -ValueColor 'Text'
+    Write-ArsenikKV -Key 'Bagdastirici'     -Value $nicStr -ValueColor 'Cyan'
+    Write-ArsenikKV -Key 'Yerel IP / Gecit' -Value $localGwStr -ValueColor 'Cyan'
+    $otherLocalIps = @($ctx.AllLocalIps | Where-Object { $_ -and (-not $_.StartsWith("$localDisp ", [StringComparison]::OrdinalIgnoreCase)) -and ($_ -ne $localDisp) })
+    if ($otherLocalIps.Count -gt 0) {
+        Write-ArsenikKV -Key 'Diger Yerel IP' -Value $otherLocalIps[0] -ValueColor 'Muted'
+        for ($li = 1; $li -lt $otherLocalIps.Count; $li++) {
+            Write-ArsenikKV -Key ' ' -Value $otherLocalIps[$li] -ValueColor 'Muted'
+        }
+    }
+    if ($ctx.AllGateways -and @($ctx.AllGateways).Count -gt 1) {
+        Write-ArsenikKV -Key 'Tum Gecitler' -Value (@($ctx.AllGateways) -join ', ') -ValueColor 'Muted'
+    }
+    Write-ArsenikKV -Key 'Sistem DNS'       -Value $sysDnsStr -ValueColor 'Amber'
+    if ($allSysDnsJoined -and $allSysDnsJoined -ne $ctx.SystemDns) {
+        Write-ArsenikKV -Key 'Tum Sistem DNS' -Value $allSysDnsJoined -ValueColor 'Amber'
+    }
+    if ($ctx.DohServers -and @($ctx.DohServers).Count -gt 0) {
+        $dohArr = @($ctx.DohServers)
+        Write-ArsenikKV -Key 'DoH Sunuculari' -Value $dohArr[0] -ValueColor 'Cyan'
+        for ($di = 1; $di -lt $dohArr.Count; $di++) {
+            Write-ArsenikKV -Key ' ' -Value $dohArr[$di] -ValueColor 'Cyan'
+        }
+    }
+    Write-ArsenikKV -Key 'Cikis DNS'        -Value $dnsOutStr -ValueColor 'Green'
     if ($ctx.ColoIata) {
         Write-ArsenikKV -Key 'Cloudflare Edge' -Value ("{0} ({1}, {2})" -f $ctx.ColoIata, $ctx.ColoCity, $ctx.ColoCountry) -ValueColor 'Purple'
     }
+    Write-ArsenikKV -Key 'Protokol / MTU'   -Value ("{0} $sepDot MTU {1} $sepDot IPv6: {2}" -f $protoStr, $mtuStr, $ipv6Str) -ValueColor 'Text'
+    Write-ArsenikSectionEnd
     Write-Host ''
 }
 

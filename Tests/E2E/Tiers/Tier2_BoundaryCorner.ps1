@@ -239,3 +239,268 @@ Describe 'Tier 2: Idempotency & Repeated Loading' -Tier 2 {
         Assert-Match -Actual $result.StdOut -Pattern 'ALIAS_DIFF:0'
     }
 }
+
+# ------------------------------------------------------------------------------
+# 8. R1 & R4 Boundary & Regression Cases
+# ------------------------------------------------------------------------------
+Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
+    It 'T2.17: Test-ArsenikUserPortablePackage handles null, empty, missing LOCALAPPDATA, and machine-scoped collisions' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $oldLocal = $env:LOCALAPPDATA
+            try {
+                $rNull  = Test-ArsenikUserPortablePackage -PackageId $null
+                $rEmpty = Test-ArsenikUserPortablePackage -PackageId ''
+                $rWs    = Test-ArsenikUserPortablePackage -PackageId " `t "
+                $env:LOCALAPPDATA = ''
+                $rNoLoc = Test-ArsenikUserPortablePackage -PackageId 'sharkdp.bat'
+                Write-Output ('BOUNDARY:' + (-not $rNull -and -not $rEmpty -and -not $rWs -and -not $rNoLoc))
+            } finally {
+                $env:LOCALAPPDATA = $oldLocal
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'BOUNDARY:True'
+    }
+
+    It 'T2.18: Format-ArsenikCliArgument escapes empty, whitespace, quotes, and trailing backslashes cleanly' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $c1 = Format-ArsenikCliArgument -Value ''
+            $c2 = Format-ArsenikCliArgument -Value 'a b\'
+            $c3 = Format-ArsenikCliArgument -Value 'x"y\\"'
+            Write-Output ('ESC_OK:' + ($c1 -eq '""' -and $c2 -eq '"a b\\"' -and $c3 -eq '"x\"y\\\\\""'))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ESC_OK:True'
+    }
+
+    It 'T2.19: Remove-ArsenikAnsiAndSpinner handles null, empty, and carriage-return frames safely' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $n = Remove-ArsenikAnsiAndSpinner -Text $null
+            $e = Remove-ArsenikAnsiAndSpinner -Text ''
+            $cr = [char]13
+            $s = Remove-ArsenikAnsiAndSpinner -Text ("spin1${cr}spin2${cr}final")
+            Write-Output ('CLEAN_OK:' + ($n -eq '' -and $e -eq '' -and $s -eq 'final'))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'CLEAN_OK:True'
+    }
+
+    It 'T2.20: Invoke-ArsenikDeElevatedCliProcess enforces timeout tree kill and cleans up all temp files' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $tmpIsol = Join-Path $env:TEMP ('arsenik_de_to_' + [Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpIsol -Force
+            $oldTemp = $env:TEMP
+            try {
+                $env:TEMP = $tmpIsol
+                $r = Invoke-ArsenikDeElevatedCliProcess -FilePath 'powershell.exe' -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 15') -TimeoutSeconds 1
+                $leftover = @(Get-ChildItem -LiteralPath $tmpIsol -Filter 'arsenik_de_*' -ErrorAction SilentlyContinue).Count
+                Write-Output ('TIMED_OUT:' + $r.TimedOut)
+                Write-Output ('DIAG_TO:' + ($r.Diagnostic -match 'Timeout|tamamlanamadi'))
+                Write-Output ('LEFTOVER:' + $leftover)
+            } finally {
+                $env:TEMP = $oldTemp
+                Remove-Item -LiteralPath $tmpIsol -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'TIMED_OUT:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'DIAG_TO:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'LEFTOVER:0'
+    }
+
+    It 'T2.21: Get-ArsenikWingetUpgradeList preserves 1-element list without unrolling and guncelle respects $WhatIfPreference = $true' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $script:upgradeCalled = $false
+            function global:Invoke-ArsenikCliProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 180)
+                $tbl = "Name            Id               Version   Available  Source`r`n" +
+                       "--------------------------------------------------------------`r`n" +
+                       "FakePkg         Fake.Pkg         1.0.0     2.0.0      winget`r`n" +
+                       "1 upgrades available.`r`n"
+                return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = $tbl; Error = ''; CombinedLog = $tbl; Diagnostic = 'Basarili' }
+            }
+            function global:Invoke-ArsenikWingetUpgrade {
+                $script:upgradeCalled = $true
+                throw 'Should not be called under WhatIfPreference'
+            }
+            $singleList = Get-ArsenikWingetUpgradeList -WingetExe 'winget.exe' -TimeoutSeconds 15
+            $WhatIfPreference = $true
+            $summary = guncelle -PassThru
+            $WhatIfPreference = $false
+            Write-Output ('LIST_COUNT:' + $singleList.Count)
+            Write-Output ('WHATIF_OK:' + ((-not $script:upgradeCalled) -and $summary.Success -eq $true -and $summary.Total -eq 1 -and $summary.Succeeded -eq 0))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'LIST_COUNT:1'
+        Assert-Match -Actual $result.StdOut -Pattern 'WHATIF_OK:True'
+    }
+
+    It 'T2.22: cliguncelle -IncludeModules -DryRun runs locally with zero network and handles unmatched -Tool' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $modRes = @(cliguncelle -IncludeModules -Tool 'psmodules' -DryRun -Silent)
+            $noneRes = @(cliguncelle -Tool 'non_existent_tool_xyz' -DryRun -Silent)
+            Write-Output ('MOD_OK:' + ($modRes.Count -eq 1 -and $modRes[0].Tool -eq 'psmodules' -and $modRes[0].Status -eq 'Guncel'))
+            Write-Output ('NONE_OK:' + ($noneRes.Count -eq 0))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'MOD_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'NONE_OK:True'
+    }
+
+    It 'T2.23: Measure-KaanProfileLatency returns null P95Ms and 100pct loss on unreachable 192.0.2.1' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $t = @([pscustomobject]@{ Name = 'TestNet1'; Address = '192.0.2.1' })
+            $r = @(Measure-KaanProfileLatency -Target $t -Count 1 -TimeoutMs 500 -IntervalMs 0)
+            Write-Output ('UNR_P95_NULL:' + ($null -eq $r[0].P95Ms -and $r[0].Replies -eq 0 -and $r[0].LossPct -eq 100))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'UNR_P95_NULL:True'
+    }
+
+    It 'T2.24: hiz-capraz -PingOnly -Json returns non-null Confidence even when no bandwidth engine runs' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            function global:Get-ArsenikNetworkContext {
+                return [ordered]@{
+                    ExternalIp = '127.0.0.1'; City = 'Test'; Region = ''; Country = 'TR'; PostalCode = ''
+                    ASN = 'AS0'; ISP = 'TestISP'; HttpProtocol = 'http/2'; ColoIata = 'IST'; ColoCity = 'Istanbul'; ColoCountry = 'TR'
+                    AdapterName = 'Eth0'; AdapterDesc = 'Test'; LinkSpeed = '1 Gbps'; LinkMbps = 1000; Medium = 'Ethernet'
+                    LocalIp = '127.0.0.1'; Gateway = '127.0.0.1'; SystemDns = '1.1.1.1'; EgressDns = '1.1.1.1'; DnsProvider = 'Cloudflare'
+                    IPv6Enabled = $false; IPv6Address = $null; MtuBytes = 1500
+                }
+            }
+            $out = hiz-capraz -PingOnly -Json
+            $ok = ($null -ne $out) -and
+                (-not [string]::IsNullOrWhiteSpace([string]$out.Confidence)) -and
+                ($out.Protocol -eq 'http/2') -and
+                ($out.IPv6Enabled -eq $false) -and
+                ($out.MtuBytes -eq 1500) -and
+                ($null -ne $out.PSObject.Properties['SpreadPct'])
+            Write-Output ('JSON_SHAPE_OK:' + $ok)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'JSON_SHAPE_OK:True'
+    }
+
+    It 'T2.25: Get-ArsenikNetworkContext 1ms timeout HttpClient boundary completes cleanly under 5s' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $c = New-ArsenikHttpClient -TimeoutSec 1
+            $c.Timeout = [TimeSpan]::FromMilliseconds(1)
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $ctx = Get-ArsenikNetworkContext -HttpClient $c
+                $sw.Stop()
+                Write-Output ('OFFLINE_CTX_OK:' + ($null -ne $ctx -and $sw.ElapsedMilliseconds -lt 5000 -and $null -ne $ctx.PSObject.Properties['LocalIpCidr']))
+            } finally {
+                if ($c) { $c.Dispose() }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'OFFLINE_CTX_OK:True'
+    }
+
+    It 'T2.26: myip displays long IPv6/DoH/PTR/PoP values completely without truncation' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $longIpv6 = '2001:0db8:85a3:0000:0000:8a2e:0370:7334'
+            $longDoh  = '185.40.106.78 -> https://dns.nextdns.io/custom-long-profile-endpoint'
+            $longPtr  = 'edge-resolver-ist-01.dns.nextdns.io'
+            function global:Get-ArsenikNetworkContext {
+                return [pscustomobject]@{
+                    ExternalIp    = '203.0.113.45'
+                    ExternalIpv6  = $longIpv6
+                    City          = 'Istanbul'
+                    Region        = 'Istanbul'
+                    Country       = 'TR'
+                    PostalCode    = '34000'
+                    ASN           = 'AS64512'
+                    ISP           = 'Example Fiber Communications Corp'
+                    HttpProtocol  = 'http/2'
+                    ColoIata      = 'IST'
+                    ColoCity      = 'Istanbul'
+                    ColoCountry   = 'TR'
+                    AdapterName   = 'Ethernet'
+                    AdapterDesc   = 'Intel Ethernet'
+                    LinkSpeed     = '1 Gbps'
+                    LinkMbps      = 1000
+                    Medium        = 'Ethernet'
+                    LocalIp       = '192.168.100.16'
+                    LocalIpCidr   = '192.168.100.16/24'
+                    AllLocalIps   = @('192.168.100.16/24 [Ethernet]', '10.8.0.2/24 [VPN]')
+                    Gateway       = '192.168.100.1'
+                    AllGateways   = @('192.168.100.1', 'fe80::1')
+                    SystemDns     = '127.0.0.1'
+                    AllSystemDns  = @('127.0.0.1', '::1', '185.40.106.78')
+                    LocalDnsProxy = 'nextdns.exe (127.0.0.1:53)'
+                    DohServers    = @($longDoh)
+                    EgressDns     = '185.40.106.78'
+                    EgressDnsPtr  = $longPtr
+                    DnsProvider   = 'NextDNS'
+                    DnsProtocol   = 'DOH'
+                    DnsServerPoP  = 'edgeuno-ist-1'
+                    IPv6Enabled   = $true
+                    IPv6Address   = $longIpv6
+                    MtuBytes      = 1500
+                }
+            }
+            myip
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern '2001:0db8:85a3:0000:0000:8a2e:0370:7334'
+        Assert-Match -Actual $result.StdOut -Pattern 'https://dns\.nextdns\.io/custom-long-profile-endpoint'
+        Assert-Match -Actual $result.StdOut -Pattern 'edge-resolver-ist-01\.dns\.nextdns\.io'
+        Assert-Match -Actual $result.StdOut -Pattern '192\.168\.100\.16/24'
+        Assert-Match -Actual $result.StdOut -Pattern 'nextdns\.exe \(127\.0\.0\.1:53\)'
+        Assert-Match -Actual $result.StdOut -Pattern 'edgeuno-ist-1'
+    }
+
+    It 'T2.27: guncelle -PassThru under $WhatIfPreference = $true with 2-row WinGet output reports Total -eq 2 and scalar string Ids (no double-wrapping)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            function global:Invoke-ArsenikCliProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 180)
+                $tbl = "Name            Id                  Version   Available  Source`r`n" +
+                       "----------------------------------------------------------------`r`n" +
+                       "bat             sharkdp.bat         0.26.1    0.27.0     winget`r`n" +
+                       "zoxide          ajeetdsouza.zoxide  0.10.0    0.11.0     winget`r`n" +
+                       "2 upgrades available.`r`n"
+                return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = $tbl; Error = ''; CombinedLog = $tbl; Diagnostic = 'Basarili' }
+            }
+            $parsed = @(Get-ArsenikWingetUpgradeList -WingetExe 'winget.exe' -TimeoutSeconds 15 | ForEach-Object { $_ })
+            $scalarOk = ($parsed.Count -eq 2)
+            foreach ($r in $parsed) {
+                if (-not ($r.Id -is [string]) -or [string]::IsNullOrWhiteSpace($r.Id)) { $scalarOk = $false }
+            }
+            $WhatIfPreference = $true
+            $res = guncelle -PassThru
+            $resZox = guncelle -Id 'zoxide' -PassThru
+            $WhatIfPreference = $false
+            Write-Output ('SCALAR_OK:' + $scalarOk)
+            Write-Output ('TOTAL_2:' + ($null -ne $res -and $res.Success -eq $true -and $res.Total -eq 2))
+            Write-Output ('ZOX_1:' + ($null -ne $resZox -and $resZox.Success -eq $true -and $resZox.Total -eq 1))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'SCALAR_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'TOTAL_2:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'ZOX_1:True'
+    }
+}

@@ -18,8 +18,11 @@
   2. **Ookla Speedtest CLI** (Authenticode / WinGet SHA-256 doğrulamalı + HTTP yedekli)
   3. **Cloudflare Edge + Otomatik LibreSpeed CLI Yedeği** (PS 5.1 gigabit çoklu akış desteği & HTTP 429 otomatik devri)
   4. **Fast.com (Netflix OCA)** (8 paralel akışlı video CDN & ISP throttling tespiti)
-  5. **PingZero** (Paralel ICMP + ICMP engelleyen oyun sunucuları için otomatik **TCP 443** fallback)
-  - Ek olarak **Konsensus Hız**, **Fiziksel Hat Verimliliği** (100 Mbps port/kablo tespiti dahil), **4 Senaryo Uygunluk Puanı**, `-Quick`, `-History`, `-ExportPath` desteği.
+  5. **PingZero** (Paralel ICMP + ICMP engelleyen oyun sunucuları için otomatik **TCP 443** fallback + **P95** gecikme metriği)
+  - Ek olarak **HTTP/2 sonda + HTTP/1.1 çoklu akış izolasyonu** (`SocketsHttpHandler`), tam kısaltmasız **IPv4/IPv6 CIDR, tüm aktif ağ geçitleri, IPv4+IPv6 DNS, yerel DNS proxy (`nextdns.exe`), Windows DoH uç noktaları ve Egress DNS PTR/Protokol/PoP + MTU telemetrisi** (`hiz-capraz` & `myip`), **Konsensus Hız**, motorlar arası **`SpreadPct`** sapması, tüm modlarda birleşik **`Confidence`** skoru, **Fiziksel Hat Verimliliği** (100 Mbps port/kablo tespiti dahil), **4 Senaryo Uygunluk Puanı**, `-Quick`, `-History`, `-ExportPath` desteği.
+- **`guncelle` & `cliguncelle` (Dayanıklı Paket & CLI Güncelleyici):**
+  - Yönetici oturumunda kullanıcı kapsamlı (`USER/PORTABLE`) WinGet paketleri için otomatik de-elevation (`runas.exe /trustlevel:0x20000` ile `0x8A15007D` / `-1978335107` çözümü), `-Source`, `-RefreshSources` ve `-TimeoutSeconds` desteği.
+  - `cliguncelle` / `cli-guncelle` için `-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules` filtreleri ve genel `npm`/`pip`/`uv` kısmi hata ve dosya kilidi (`os error 32`) izolasyonu.
 - **Dual-Engine E2E & Adversarial Doğrulama:** Windows PowerShell 5.1 ve PowerShell 7+ üzerinde 143 testlik E2E paketi + 7 testlik Adversarial paketi.
 
 ---
@@ -81,8 +84,8 @@ flowchart LR
 ### Sistem (`system.ps1`)
 | Komut | Açıklama |
 |---|---|
-| `guncelle` | Winget paket güncelleyici (`-Full`, `-ListOnly`, `-Exclude`, `-DryRun`, `-Kapat`) |
-| `cliguncelle` | `npm`, `pip`, `pipx`, `uv`, `cargo`, `dotnet tool`, `pnpm`, `bun`, `gh`, `scoop`, `choco` güncelleyici |
+| `guncelle` | Winget paket güncelleyici; `USER/PORTABLE` paketlerde oto de-elevation (`0x8A15007D` / `-1978335107` çözümü) (`-Full`, `-ListOnly`, `-Exclude`, `-Source`, `-RefreshSources`, `-TimeoutSeconds`, `-DryRun`, `-Kapat`) |
+| `cliguncelle` / `cli-guncelle` | `npm`, `pip`, `pipx`, `uv`, `cargo`, `dotnet tool`, `pnpm`, `bun`, `gh`, `scoop`, `choco` güncelleyici; genel `npm`/`pip`/`uv` hata ve kilit izolasyonu (`-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules`, `-DryRun`) |
 | `donanim-guncelle` | Donanım & PnP sürücü tarama/onarım (`-ProblemOnly`, `-Scan`, `-Install`, `-DryRun`) |
 | `temizle` | 24 saatten eski güvenli Temp/CrashDump/DNS temizliği (`-GeriDonusum`, `-IncludePrefetch`) |
 | `durum` | CPU, GPU, RAM, disk ve IPv4 TrueColor HUD özeti |
@@ -93,12 +96,12 @@ flowchart LR
 ### Ağ ve Hız (`network.ps1`)
 | Komut | Açıklama |
 |---|---|
-| `hiz-capraz` | 5+1 motorlu çapraz hız & Bufferbloat analizi (`-Quick`, `-History`, `-HistoryCount`, `-LibreSpeedOnly`, `-IncludeLibreSpeed`, `-PingOnly`, `-WaveformOnly`, `-CooldownSec`, `-ExportPath`, `-Json`) |
+| `hiz-capraz` | 5+1 motorlu çapraz hız & Bufferbloat analizi; HTTP/2 sonda + HTTP/1.1 çoklu akış izolasyonu, tam IP/CIDR/DNS/DoH/Proxy & IPv6/MTU telemetrisi, `P95Ms`, `SpreadPct` ve birleşik `Confidence` (`-Quick`, `-History`, `-HistoryCount`, `-LibreSpeedOnly`, `-IncludeLibreSpeed`, `-PingOnly`, `-WaveformOnly`, `-CooldownSec`, `-ExportPath`, `-Json`) |
 | `speedtest` / `librespeed` | Resmi Ookla Speedtest CLI \| Açık kaynak LibreSpeed CLI hız ölçümü |
 | `bufferbloat` / `waveform` | Yük altında gecikme ve Waveform notu (`A+` – `F`) + `Bloat Kaynagi` teşhisi |
 | `pingzero` | Oyun sunucuları (Riot TR, CS2 Viyana/Frankfurt, Blizzard) paralel ICMP + TCP 443 ping/jitter |
 | `dpi [ac\|kapat\|durum\|tara]` | GoodbyeDPI sansür engeli yönetimi ve erişim testi |
-| `dnstest` / `dnsleak` / `myip` | DoH çözümleme hızı, DNS sızıntı denetimi ve dış IP/ASN/Edge kimliği |
+| `dnstest` / `dnsleak` / `myip` | DoH çözümleme hızı, DNS sızıntı denetimi ve tam IPv4/IPv6 CIDR, geçit, DoH/proxy (`nextdns.exe`), Egress DNS PTR/PoP & ASN kimliği |
 | `flushdns` / `ports` / `killport` | DNS önbelleği temizleme, dinleyen TCP portları listeleme ve port kapatma |
 
 ### Araçlar ve Git (`core.ps1`, `tools.ps1`)

@@ -28,6 +28,10 @@ function global:yardim {
         param([string]$Cmd, [string]$Desc, [string]$Accent)
         [void]$sb.AppendLine(("  {0}{1,-20}{2}  {3}{4}{2}" -f $Accent, $Cmd, $t.Reset, $t.Text, $Desc))
     }
+    $addNote = {
+        param([string]$Note)
+        [void]$sb.AppendLine(("  {0,-20}  {1}{2}{3}" -f '', $t.Muted, $Note, $t.Reset))
+    }
 
     Write-ArsenikBanner -Title 'ARSENIK CLI' -Subtitle 'yardim <sistem|ag|arac|git|hepsi>' -Accent 'Cyan' -Width 64
 
@@ -41,8 +45,10 @@ function global:yardim {
 
     if ($showSistem) {
         [void]$sb.AppendLine("`n  $($t.Blue)$($t.Bold)SISTEM$($t.Reset)")
-        & $addRow 'guncelle'         'Winget guncelleyici ([-Full|-ListOnly|-Exclude|-Kapat])' $t.Amber
-        & $addRow 'cliguncelle'      'npm, pip, uv, cargo, pnpm, bun, gh, scoop, choco gunceller' $t.Amber
+        & $addRow 'guncelle'         'Winget guncelleyici (-Full|-ListOnly|-Exclude|-Source|-RefreshSources|-TimeoutSeconds|-Kapat)' $t.Amber
+        & $addNote '-> USER/PORTABLE paketlerde oto de-elevation (0x8A15007D / -1978335107 cozumu)'
+        & $addRow 'cliguncelle'      'npm, pip, uv, cargo, dotnet, pnpm, bun, gh, scoop, choco (cli-guncelle)' $t.Amber
+        & $addNote '-> -Tool|-Exclude|-IncludePipPackages|-IncludeModules | npm/pip/uv kilit & hata izolasyonu'
         & $addRow 'donanim-guncelle' 'Donanim ve PnP surucu tarama/onarim ([-Install])' $t.Amber
         & $addRow 'temizle'          'Temp, onbellek ve cop kutusunu temizler' $t.Amber
         & $addRow 'durum'            'CPU, GPU, RAM, disk ve IPv4 ozeti' $t.Amber
@@ -53,12 +59,13 @@ function global:yardim {
 
     if ($showAg) {
         [void]$sb.AppendLine("`n  $($t.Cyan)$($t.Bold)AG$($t.Reset)")
-        & $addRow 'hiz-capraz'             '5 motorlu capraz hiz, bufferbloat & senaryo testi ([-Quick|-History|-Json])' $t.Cyan
+        & $addRow 'hiz-capraz'             '5+1 motorlu capraz hiz, bufferbloat & senaryo testi (-Quick|-History|-CooldownSec|-Json)' $t.Cyan
+        & $addNote '-> HTTP/2 sonda + HTTP/1.1 coklu akis | Tam CIDR/gecit/DNS/DoH/Proxy telemetrisi, P95Ms, SpreadPct & Confidence'
         & $addRow 'speedtest / librespeed' 'Resmi Ookla Speedtest CLI | Acik kaynak LibreSpeed CLI hiz olcumu' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan
         & $addRow 'pingzero'         'CS2, Valorant ve sunucu canli ping/jitter olcumu' $t.Cyan
         & $addRow 'dpi [ac|kapat]'   'Sansur engeli yonetimi (dpi-durum / sansur-tara)' $t.Cyan
-        & $addRow 'dnsleak / myip'   'DNS sizinti denetimi | dis IP ve ISP bilgisi' $t.Cyan
+        & $addRow 'dnsleak / myip'   'DNS sizinti denetimi | tam IPv4/IPv6 CIDR, gecit, DNS/DoH, yerel proxy & Egress PoP kimligi' $t.Cyan
         & $addRow 'flushdns'         'DNS cozucu onbellegini temizler' $t.Cyan
         & $addRow 'ports / killport' 'Acik portlari listeler veya <port> kapatir' $t.Cyan
     }

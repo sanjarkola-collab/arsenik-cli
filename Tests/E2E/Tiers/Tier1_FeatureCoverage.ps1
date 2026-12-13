@@ -1177,3 +1177,582 @@ Describe 'Feature 22: Adversarial-Hardening' -Tier 1 -Feature 'Adversarial-Harde
         Assert-Match -Actual $result.StdOut -Pattern 'TRACE_FINAL_COUNT:200'
     }
 }
+
+# ------------------------------------------------------------------------------
+# Feature 23: R1-Winget-DeElevation
+# ------------------------------------------------------------------------------
+Describe 'Feature 23: R1-Winget-DeElevation' -Tier 1 -Feature 'R1-Winget-DeElevation' {
+    It 'F23.1: Test-ArsenikUserPortablePackage distinguishes user-portable vs machine-scoped and empty inputs' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $tmpRoot = Join-Path $env:TEMP ('arsenik_upkg_' + [Guid]::NewGuid().ToString('N'))
+            $oldLocal = $env:LOCALAPPDATA
+            $oldProg = $env:ProgramFiles
+            try {
+                $localDir = Join-Path $tmpRoot 'Local'
+                $progDir  = Join-Path $tmpRoot 'Prog'
+                $userPkg  = Join-Path $localDir 'Microsoft\WinGet\Packages\Mock.Portable_8wekyb3d8bbwe'
+                $bothUser = Join-Path $localDir 'Microsoft\WinGet\Packages\Mock.Machine_8wekyb3d8bbwe'
+                $bothMach = Join-Path $progDir 'WinGet\Packages\Mock.Machine_8wekyb3d8bbwe'
+                $null = New-Item -ItemType Directory -Path $userPkg, $bothUser, $bothMach -Force
+
+                $env:LOCALAPPDATA = $localDir
+                $env:ProgramFiles = $progDir
+
+                $rEmpty = Test-ArsenikUserPortablePackage -PackageId '   '
+                $rMiss  = Test-ArsenikUserPortablePackage -PackageId 'Mock.DoesNotExist'
+                $rUser  = Test-ArsenikUserPortablePackage -PackageId 'Mock.Portable'
+                $rMach  = Test-ArsenikUserPortablePackage -PackageId 'Mock.Machine'
+
+                $env:LOCALAPPDATA = ''
+                $rNoLocal = Test-ArsenikUserPortablePackage -PackageId 'Mock.Portable'
+
+                Write-Output ('RES:' + (@($rEmpty, $rMiss, $rUser, $rMach, $rNoLocal) -join ','))
+            } finally {
+                $env:LOCALAPPDATA = $oldLocal
+                $env:ProgramFiles = $oldProg
+                Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'RES:False,False,True,False,False'
+    }
+
+    It 'F23.2: Remove-ArsenikAnsiAndSpinner strips ANSI VT and carriage-return spinner frames unless KeepCarriageReturnLines' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $esc = [char]27
+            $cr  = [char]13
+            $raw = "${esc}[32m- ${cr}\ ${cr}12.5 MB / 25.0 MB${cr}Done${esc}[0m"
+            $stripped = Remove-ArsenikAnsiAndSpinner -Text $raw
+            $keptCr   = Remove-ArsenikAnsiAndSpinner -Text $raw -KeepCarriageReturnLines
+            Write-Output ('STRIPPED:' + $stripped)
+            Write-Output ('KEPT_HAS_MB:' + ($keptCr -match '12\.5 MB'))
+            Write-Output ('NO_ESC:' + ($stripped.IndexOf($esc) -lt 0 -and $keptCr.IndexOf($esc) -lt 0))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'STRIPPED:Done'
+        Assert-Match -Actual $result.StdOut -Pattern 'KEPT_HAS_MB:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'NO_ESC:True'
+    }
+
+    It 'F23.3: Format-ArsenikCliArgument applies Win32 CRT quoting for spaces, quotes, and trailing backslashes' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $aEmpty = Format-ArsenikCliArgument -Value ''
+            $aPlain = Format-ArsenikCliArgument -Value 'winget'
+            $aSpace = Format-ArsenikCliArgument -Value 'C:\Program Files\App\'
+            $aQuote = Format-ArsenikCliArgument -Value 'say "hi\"'
+            Write-Output ('EMPTY_OK:' + ($aEmpty -eq '""'))
+            Write-Output ('PLAIN_OK:' + ($aPlain -eq 'winget'))
+            Write-Output ('SPACE_OK:' + ($aSpace -eq '"C:\Program Files\App\\"'))
+            Write-Output ('QUOTE_OK:' + ($aQuote -eq '"say \"hi\\\""'))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'EMPTY_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'PLAIN_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'SPACE_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'QUOTE_OK:True'
+    }
+
+    It 'F23.4: Invoke-ArsenikDeElevatedCliProcess executes cleanly with non-elevated token and leaves zero temp files' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $tmpIsol = Join-Path $env:TEMP ('arsenik_de_test_' + [Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpIsol -Force
+            $oldTemp = $env:TEMP
+            try {
+                $env:TEMP = $tmpIsol
+                $r = Invoke-ArsenikDeElevatedCliProcess -FilePath 'cmd.exe' -ArgumentList @('/c', 'echo', 'DE_ELEV_OK') -TimeoutSeconds 15
+                $w = Invoke-ArsenikDeElevatedCliProcess -FilePath 'whoami.exe' -ArgumentList @('/groups') -TimeoutSeconds 15
+                $isAdmin = Test-KaanProfileElevated -Quiet
+                $tokenOk = $true
+                if ($isAdmin -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+                    $tokProbeCmd = 'Add-Type -TypeDefinition ''using System;using System.Runtime.InteropServices;using System.Security.Principal;public static class T{ [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr h,int c,out int v,int l,out int r); public static string Q(){ var i=WindowsIdentity.GetCurrent(); int e=0,t=0,r=0; GetTokenInformation(i.Token,18,out t,4,out r); GetTokenInformation(i.Token,20,out e,4,out r); return "ET="+t+" IE="+e; } }''; [T]::Q()'
+                    $tokProbeEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($tokProbeCmd))
+                    $psBin = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
+                    $tp = Invoke-ArsenikDeElevatedCliProcess -FilePath $psBin -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $tokProbeEnc) -TimeoutSeconds 20
+                    $tokenOk = ($tp.ExitCode -eq 0 -and -not $tp.TimedOut -and $tp.Output -match 'IE=0' -and $tp.Output -notmatch 'ET=2')
+                }
+                $leftover = @(Get-ChildItem -LiteralPath $tmpIsol -Filter 'arsenik_de_*' -ErrorAction SilentlyContinue).Count
+                $denyOk = if ($isAdmin) { ($w.Output -match 'Deny|Label\\Medium|S-1-16-8192') } else { $true }
+                Write-Output ('CMD_OK:' + ($r.ExitCode -eq 0 -and -not $r.TimedOut -and $r.Output -match 'DE_ELEV_OK'))
+                Write-Output ('WHOAMI_OK:' + ($w.ExitCode -eq 0 -and -not $w.TimedOut -and $denyOk))
+                Write-Output ('TOKEN_OK:' + $tokenOk)
+                Write-Output ('LEFTOVER:' + $leftover)
+            } finally {
+                $env:TEMP = $oldTemp
+                Remove-Item -LiteralPath $tmpIsol -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'CMD_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'WHOAMI_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'TOKEN_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'LEFTOVER:0'
+    }
+
+    It 'F23.5: guncelle -DryRun -PassThru returns summary object and guncelle-tam/guncelle-sistem expose parity parameters' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $s = guncelle -Id '__NonExistentPkgXYZ__' -DryRun -PassThru
+            $hasProps = ($null -ne $s -and $s.Success -eq $true -and $s.Total -eq 0 -and $null -ne $s.PSObject.Properties['DeElevatedCount'] -and $null -ne $s.PSObject.Properties['FailedIds'])
+
+            $cMain = Get-Command -Name 'guncelle'
+            $cTam  = Get-Command -Name 'guncelle-tam'
+            $cSis  = Get-Command -Name 'guncelle-sistem'
+            $parityOk = $true
+            foreach ($pName in @('Source', 'RefreshSources', 'TimeoutSeconds')) {
+                if (-not ($cMain.Parameters.ContainsKey($pName) -and $cTam.Parameters.ContainsKey($pName) -and $cSis.Parameters.ContainsKey($pName))) {
+                    $parityOk = $false
+                }
+            }
+            Write-Output ('SUMMARY_OK:' + $hasProps)
+            Write-Output ('PARITY_OK:' + $parityOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'SUMMARY_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'PARITY_OK:True'
+    }
+
+    It 'F23.6: Invoke-ArsenikWingetUpgrade retries via de-elevation on -1978335107 without --scope user and surfaces 0x8A15007D diagnostic on failure' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $script:cliCalls = 0
+            $script:deCalls  = 0
+            $script:lastDeArgs = @()
+            $script:deShouldFail = $false
+
+            function global:Invoke-ArsenikCliProcess {
+                param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 180)
+                $script:cliCalls++
+                return [PSCustomObject]@{
+                    ExitCode    = -1978335107
+                    TimedOut    = $false
+                    Output      = ''
+                    Error       = '0x8A15007D'
+                    CombinedLog = 'Terminating context: 0x8a15007d'
+                    Diagnostic  = 'Exit Code: -1978335107'
+                }
+            }
+            function global:Invoke-ArsenikDeElevatedCliProcess {
+                param([string]$FilePath, [string[]]$ArgumentList = @(), [int]$TimeoutSeconds = 180)
+                $script:deCalls++
+                $script:lastDeArgs = @($ArgumentList)
+                if ($script:deShouldFail) {
+                    return [PSCustomObject]@{
+                        ExitCode    = -1978335107
+                        TimedOut    = $false
+                        Output      = ''
+                        Error       = '0x8A15007D'
+                        CombinedLog = 'ADMIN_CONTEXT_ACTION_PROHIBITED'
+                        Diagnostic  = 'Exit Code: -1978335107'
+                    }
+                }
+                return [PSCustomObject]@{
+                    ExitCode    = 0
+                    TimedOut    = $false
+                    Output      = 'Successfully installed'
+                    Error       = ''
+                    CombinedLog = 'Successfully installed'
+                    Diagnostic  = 'Basarili'
+                }
+            }
+
+            $pkg = [PSCustomObject]@{
+                Name = 'MockTool'; Id = 'Mock.Tool'; Current = '1.0'; Available = '2.0'
+                RequiresAdmin = $false; IsUserPortable = $false; RunningConflict = $false
+            }
+            $r1 = Invoke-ArsenikWingetUpgrade -WingetExe 'winget.exe' -Package $pkg -IsAdmin:$true -TimeoutSeconds 30
+            $retryOk = ($r1.Success -and $r1.DeElevated -and $script:cliCalls -eq 1 -and $script:deCalls -eq 1 -and (-not ($script:lastDeArgs -contains '--scope')))
+
+            $script:deShouldFail = $true
+            $r2 = Invoke-ArsenikWingetUpgrade -WingetExe 'winget.exe' -Package $pkg -IsAdmin:$true -TimeoutSeconds 30
+
+            Write-Output ('RETRY_OK:' + $retryOk)
+            Write-Output ('DIAG_OK:' + ((-not $r2.Success) -and ($r2.Note -match '0x8A15007D')))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'RETRY_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'DIAG_OK:True'
+    }
+}
+
+# ------------------------------------------------------------------------------
+# Feature 24: R4-CliGuncelle-Hardening
+# ------------------------------------------------------------------------------
+Describe 'Feature 24: R4-CliGuncelle-Hardening' -Tier 1 -Feature 'R4-CliGuncelle-Hardening' {
+    It 'F24.1: cliguncelle and cli-guncelle share full parameter parity' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $c1 = Get-Command -Name 'cliguncelle'
+            $c2 = Get-Command -Name 'cli-guncelle'
+            $expected = @('DryRun', 'Silent', 'Force', 'IncludePipPackages', 'IncludeModules', 'Tool', 'Exclude')
+            $ok = $true
+            foreach ($p in $expected) {
+                if (-not ($c1.Parameters.ContainsKey($p) -and $c2.Parameters.ContainsKey($p))) { $ok = $false }
+            }
+            Write-Output ('PARITY:' + $ok)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'PARITY:True'
+    }
+
+    It 'F24.2: cliguncelle -Tool and -Exclude filter active managers cleanly in DryRun' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $npmOnly = @(cliguncelle -Tool 'npm' -DryRun -Silent)
+            $noNpm   = @(cliguncelle -Tool 'npm', 'bun' -Exclude 'npm' -DryRun -Silent)
+            Write-Output ('NPM_ONLY:' + ($npmOnly.Count -eq 1 -and $npmOnly[0].Tool -eq 'npm (-g)'))
+            Write-Output ('NO_NPM:' + ($noNpm.Count -eq 1 -and $noNpm[0].Tool -eq 'bun'))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'NPM_ONLY:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'NO_NPM:True'
+    }
+
+    It 'F24.3: Generic npm ls JSON filtering ignores extraneous/file:/git+ entries and isolates ENOVERSIONS' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $tmpBin = Join-Path $env:TEMP ('arsenik_npm_stub_' + [Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpBin -Force
+            $null = New-Item -ItemType File -Path (Join-Path $tmpBin 'npm.cmd') -Force
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = "$tmpBin;$oldPath"
+                $script:batchArgs = @()
+                function global:Invoke-ArsenikCliProcess {
+                    param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 180)
+                    $joined = $ArgumentList -join ' '
+                    if ($joined -like 'ls -g*') {
+                        $lsJson = '{"dependencies":{"valid-pkg":{"version":"1.2.3"},"ext-pkg":{"version":"1.0.0","extraneous":true},"local-pkg":{"version":"1.0.0","resolved":"file:../foo"},"git-pkg":{"version":"1.0.0","resolved":"git+https://example.com/a.git"},"bad-ver":{"version":"unlinked"}}}'
+                        return [PSCustomObject]@{ ExitCode = 1; TimedOut = $false; Output = $lsJson; Error = 'extraneous'; CombinedLog = $lsJson; Diagnostic = 'Exit Code: 1' }
+                    }
+                    if ($joined -like 'update -g*') {
+                        $script:batchArgs = @($ArgumentList)
+                        return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = 'updated'; Error = ''; CombinedLog = 'updated'; Diagnostic = 'Basarili' }
+                    }
+                    return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = ''; Error = ''; CombinedLog = ''; Diagnostic = 'Basarili' }
+                }
+
+                $res = @(cliguncelle -Tool 'npm' -Silent)
+                $keptValid = ($script:batchArgs -contains 'valid-pkg')
+                $droppedBad = (-not ($script:batchArgs -contains 'ext-pkg')) -and (-not ($script:batchArgs -contains 'local-pkg')) -and (-not ($script:batchArgs -contains 'git-pkg')) -and (-not ($script:batchArgs -contains 'bad-ver'))
+                Write-Output ('FILTER_OK:' + ($res.Count -eq 1 -and $res[0].Status -eq 'Basarili' -and $keptValid -and $droppedBad))
+            } finally {
+                $env:PATH = $oldPath
+                Remove-Item -LiteralPath $tmpBin -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'FILTER_OK:True'
+    }
+
+    It 'F24.4: uv tool upgrade handles os error 32 file lock and pip-managed self-update guard cleanly' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $tmpBin = Join-Path $env:TEMP ('arsenik_uv_stub_' + [Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpBin -Force
+            $null = New-Item -ItemType File -Path (Join-Path $tmpBin 'uv.exe') -Force
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = "$tmpBin;$oldPath"
+                function global:Invoke-ArsenikCliProcess {
+                    param([string]$FilePath, [string[]]$ArgumentList, [int]$TimeoutSeconds = 180)
+                    $joined = $ArgumentList -join ' '
+                    if ($joined -eq 'tool upgrade --all') {
+                        return [PSCustomObject]@{ ExitCode = 1; TimedOut = $false; Output = ''; Error = 'os error 32: file is being used by another process'; CombinedLog = 'os error 32: file is being used by another process'; Diagnostic = 'Process Locked / In Use' }
+                    }
+                    if ($joined -eq 'tool list') {
+                        $out = "serena-agent v0.1.0`nruff v0.8.0"
+                        return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = $out; Error = ''; CombinedLog = $out; Diagnostic = 'Basarili' }
+                    }
+                    if ($joined -eq 'tool upgrade serena-agent') {
+                        return [PSCustomObject]@{ ExitCode = 1; TimedOut = $false; Output = ''; Error = 'os error 32'; CombinedLog = 'os error 32'; Diagnostic = 'Process Locked / In Use' }
+                    }
+                    if ($joined -eq 'tool upgrade ruff') {
+                        return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = 'Nothing to upgrade'; Error = ''; CombinedLog = 'Nothing to upgrade'; Diagnostic = 'Basarili' }
+                    }
+                    if ($joined -eq 'self update') {
+                        $msg = 'Self-update is only available for uv binaries installed via the standalone installation scripts'
+                        return [PSCustomObject]@{ ExitCode = 2; TimedOut = $false; Output = ''; Error = $msg; CombinedLog = $msg; Diagnostic = 'Exit Code: 2' }
+                    }
+                    return [PSCustomObject]@{ ExitCode = 0; TimedOut = $false; Output = ''; Error = ''; CombinedLog = ''; Diagnostic = 'Basarili' }
+                }
+
+                $res = @(cliguncelle -Tool 'uv' -Silent)
+                Write-Output ('UV_STATUS:' + $res[0].Status)
+                Write-Output ('UV_DIAG_HAS_LOCKED:' + ($res[0].Diagnostic -match 'serena-agent'))
+            } finally {
+                $env:PATH = $oldPath
+                Remove-Item -LiteralPath $tmpBin -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'UV_STATUS:Kilitli \(Aktif surec\)'
+        Assert-Match -Actual $result.StdOut -Pattern 'UV_DIAG_HAS_LOCKED:True'
+    }
+}
+
+# ------------------------------------------------------------------------------
+# Feature 25: R4-HizCapraz-Hardening
+# ------------------------------------------------------------------------------
+Describe 'Feature 25: R4-HizCapraz-Hardening' -Tier 1 -Feature 'R4-HizCapraz-Hardening' {
+    It 'F25.1: New-ArsenikHttpClient uses HTTP/1.1 by default and HTTP/2 with -PreferHttp2 on PS 7+, and guards TLS on PS 5.1' {
+        $r7 = Invoke-InCleanShell -Engine 'pwsh' -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $c1 = New-ArsenikHttpClient -TimeoutSec 10
+            $c2 = New-ArsenikHttpClient -TimeoutSec 10 -PreferHttp2
+            try {
+                Write-Output ('PS7_V1:' + $c1.DefaultRequestVersion.ToString())
+                Write-Output ('PS7_V2:' + $c2.DefaultRequestVersion.ToString())
+            } finally {
+                if ($c1) { $c1.Dispose() }
+                if ($c2) { $c2.Dispose() }
+            }
+        }
+        Assert-Equal -Actual $r7.ExitCode -Expected 0 -Message $r7.StdErr
+        Assert-Match -Actual $r7.StdOut -Pattern 'PS7_V1:1\.1'
+        Assert-Match -Actual $r7.StdOut -Pattern 'PS7_V2:2\.0'
+
+        $r51 = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $c51 = New-ArsenikHttpClient -TimeoutSec 10
+            try {
+                $hasTls12 = (([System.Net.ServicePointManager]::SecurityProtocol -band [System.Net.SecurityProtocolType]::Tls12) -eq [System.Net.SecurityProtocolType]::Tls12)
+                Write-Output ('PS51_OK:' + ($null -ne $c51 -and $hasTls12))
+            } finally {
+                if ($c51) { $c51.Dispose() }
+            }
+        }
+        Assert-Equal -Actual $r51.ExitCode -Expected 0 -Message $r51.StdErr
+        Assert-Match -Actual $r51.StdOut -Pattern 'PS51_OK:True'
+    }
+
+    It 'F25.2: Get-ArsenikNetworkContext returns IPv6Enabled, IPv6Address, MtuBytes, and HttpProtocol safely' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $c = New-ArsenikHttpClient -TimeoutSec 2 -PreferHttp2
+            try {
+                $ctx = Get-ArsenikNetworkContext -HttpClient $c
+                $keysOk = ($null -ne $ctx) -and
+                    ($null -ne $ctx.PSObject.Properties['IPv6Enabled']) -and ($ctx.IPv6Enabled -is [bool]) -and
+                    ($null -ne $ctx.PSObject.Properties['IPv6Address']) -and
+                    ($null -ne $ctx.PSObject.Properties['MtuBytes']) -and
+                    ($null -ne $ctx.PSObject.Properties['HttpProtocol'])
+                Write-Output ('CTX_KEYS_OK:' + $keysOk)
+            } finally {
+                if ($c) { $c.Dispose() }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'CTX_KEYS_OK:True'
+    }
+
+    It 'F25.3: Measure-KaanProfileLatency computes P95Ms on loopback and null on unreachable, and Invoke-ArsenikFastEngine handles unreachable client' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $targets = @(
+                [pscustomobject]@{ Name = 'Loopback'; Address = '127.0.0.1' },
+                [pscustomobject]@{ Name = 'Unreachable'; Address = '192.0.2.1' }
+            )
+            $lat = @(Measure-KaanProfileLatency -Target $targets -Count 2 -TimeoutMs 200 -IntervalMs 10)
+            $loopOk = ($null -ne $lat[0].P95Ms -and $lat[0].Replies -ge 1)
+            $unrOk  = ($null -eq $lat[1].P95Ms -and $lat[1].Replies -eq 0)
+
+            $deadClient = [pscustomobject]@{}
+            $deadClient | Add-Member -MemberType ScriptMethod -Name 'GetStringAsync' -Value {
+                param([string]$u)
+                throw [System.TimeoutException]::new('Simulated unreachable/timeout')
+            }
+            $fastRes = Invoke-ArsenikFastEngine -HttpClient $deadClient -BaselineDownloadMbps 100
+            $fastOk = ($null -ne $fastRes -and $fastRes.Status -eq 'Failed' -and $null -eq $fastRes.DownloadMbps)
+            Write-Output ('LOOP_OK:' + $loopOk)
+            Write-Output ('UNR_OK:' + $unrOk)
+            Write-Output ('FAST_OK:' + $fastOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'LOOP_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'UNR_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'FAST_OK:True'
+    }
+
+    It 'F25.4: hiz-capraz -PingOnly -Json returns non-null Confidence, BestP95Ms, Protocol, IPv6Enabled, MtuBytes, and SpreadPct properties' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $out = hiz-capraz -PingOnly -Json
+            $propsOk = ($null -ne $out) -and
+                (-not [string]::IsNullOrWhiteSpace([string]$out.Confidence)) -and
+                ($null -ne $out.PSObject.Properties['Protocol']) -and
+                ($null -ne $out.PSObject.Properties['IPv6Enabled']) -and
+                ($null -ne $out.PSObject.Properties['MtuBytes']) -and
+                ($null -ne $out.PSObject.Properties['SpreadPct']) -and
+                ($null -ne $out.PingZero) -and
+                ($null -ne $out.PingZero.PSObject.Properties['BestP95Ms'])
+            Write-Output ('HIZ_JSON_OK:' + $propsOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HIZ_JSON_OK:True'
+    }
+
+    It 'F25.5: subsystems\network.ps1 contains zero GoruntuluToplanti typo' {
+        $netContent = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        Assert-False -Actual ($netContent -cmatch 'GoruntuluToplanti') -Message 'Found concatenated GoruntuluToplanti typo in subsystems\network.ps1'
+        Assert-Match -Actual $netContent -Pattern 'Goruntulu Toplanti'
+    }
+}
+
+# ------------------------------------------------------------------------------
+# Feature 26: R4b-Network-Identity-DNS
+# ------------------------------------------------------------------------------
+Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Identity-DNS' {
+    It 'F26.1: Get-ArsenikNetworkContext returns all R4b properties alongside preserved legacy properties' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { }
+            $mockClient = [pscustomobject]@{}
+            $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
+                param($req, $tok)
+                $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.Http.HttpStatusCode]::ServiceUnavailable)
+                return [System.Threading.Tasks.Task]::FromResult($resp)
+            }
+            $ctx = Get-ArsenikNetworkContext -HttpClient $mockClient
+            $expectedProps = @(
+                'ExternalIp', 'ExternalIpv6', 'City', 'Region', 'Country', 'ASN', 'ISP', 'ColoIata',
+                'HttpProtocol', 'AdapterName', 'LinkSpeed', 'Medium', 'LocalIp', 'LocalIpCidr', 'AllLocalIps',
+                'Gateway', 'AllGateways', 'SystemDns', 'AllSystemDns', 'LocalDnsProxy', 'DohServers',
+                'EgressDns', 'EgressDnsPtr', 'DnsProvider', 'DnsProtocol', 'DnsServerPoP',
+                'IPv6Enabled', 'IPv6Address', 'MtuBytes'
+            )
+            $missing = @()
+            foreach ($p in $expectedProps) {
+                if ($null -eq $ctx.PSObject.Properties[$p]) { $missing += $p }
+            }
+            Write-Output ('MISSING:' + ($missing -join ','))
+            Write-Output ('OK:' + ($missing.Count -eq 0))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'OK:True'
+    }
+
+    It 'F26.2: Get-ArsenikNetworkContext classifies NextDNS (185.40.106.78 / DoH / nextdns.exe proxy) and preserves Cloudflare/Google/Quad9/AdGuard' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { }
+            $mockClient = [pscustomobject]@{}
+            $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
+                param($req, $tok)
+                $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.Http.HttpStatusCode]::ServiceUnavailable)
+                return [System.Threading.Tasks.Task]::FromResult($resp)
+            }
+
+            $script:mockSysDns = @()
+            $script:mockDoh = @()
+            $script:mockProxy = $false
+            function global:Get-NetAdapter { return @() }
+            function global:Get-NetRoute { return @() }
+            function global:Get-NetIPAddress { return @() }
+            function global:Resolve-DnsName { return $null }
+            function global:Get-DnsClientServerAddress {
+                return @([pscustomobject]@{ InterfaceIndex = 1; InterfaceAlias = 'Eth'; ServerAddresses = $script:mockSysDns })
+            }
+            function global:Get-DnsClientDohServerAddress { return $script:mockDoh }
+            function global:Get-NetUDPEndpoint {
+                if ($script:mockProxy) { return @([pscustomobject]@{ LocalAddress = '127.0.0.1'; OwningProcess = 99999 }) }
+                return @()
+            }
+            function global:Get-NetTCPConnection { return @() }
+            function global:Get-Process {
+                param([int]$Id)
+                if ($Id -eq 99999) { return [pscustomobject]@{ ProcessName = 'nextdns' } }
+                return $null
+            }
+
+            # Case 1: 185.40.106.78 + dns.nextdns.io DoH
+            $script:mockSysDns = @('185.40.106.78')
+            $script:mockDoh = @([pscustomobject]@{ ServerAddress = '185.40.106.78'; DohTemplate = 'https://dns.nextdns.io/test01' })
+            $cNd1 = Get-ArsenikNetworkContext -HttpClient $mockClient
+
+            # Case 2: Loopback 127.0.0.1 + nextdns.exe local proxy
+            $script:mockSysDns = @('127.0.0.1')
+            $script:mockDoh = @()
+            $script:mockProxy = $true
+            $cNd2 = Get-ArsenikNetworkContext -HttpClient $mockClient
+
+            # Case 3: Cloudflare, Google, Quad9, AdGuard
+            $script:mockProxy = $false
+            $script:mockSysDns = @('1.1.1.1'); $cCf = Get-ArsenikNetworkContext -HttpClient $mockClient
+            $script:mockSysDns = @('8.8.8.8'); $cGg = Get-ArsenikNetworkContext -HttpClient $mockClient
+            $script:mockSysDns = @('9.9.9.9'); $cQ9 = Get-ArsenikNetworkContext -HttpClient $mockClient
+            $script:mockSysDns = @('94.140.14.14'); $cAg = Get-ArsenikNetworkContext -HttpClient $mockClient
+
+            Write-Output ('ND1:' + $cNd1.DnsProvider)
+            Write-Output ('ND2:' + $cNd2.DnsProvider + '|' + $cNd2.LocalDnsProxy)
+            Write-Output ('OTHERS:' + (@($cCf.DnsProvider, $cGg.DnsProvider, $cQ9.DnsProvider, $cAg.DnsProvider) -join ','))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ND1:NextDNS'
+        Assert-Match -Actual $result.StdOut -Pattern 'ND2:NextDNS\|nextdns\.exe \(127\.0\.0\.1:53\)'
+        Assert-Match -Actual $result.StdOut -Pattern 'OTHERS:Cloudflare,Google,Quad9,AdGuard'
+    }
+
+    It 'F26.3: hiz-capraz -PingOnly -Json exposes R4b NetworkContext fields and myip renders without truncation in PS 5.1 & PS 7+' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $out = hiz-capraz -PingOnly -Json
+            $nc = $out.NetworkContext
+            $hasR4b = ($null -ne $nc) -and
+                ($null -ne $nc.PSObject.Properties['LocalIpCidr']) -and
+                ($null -ne $nc.PSObject.Properties['AllLocalIps']) -and
+                ($null -ne $nc.PSObject.Properties['AllGateways']) -and
+                ($null -ne $nc.PSObject.Properties['AllSystemDns']) -and
+                ($null -ne $nc.PSObject.Properties['LocalDnsProxy']) -and
+                ($null -ne $nc.PSObject.Properties['DohServers']) -and
+                ($null -ne $nc.PSObject.Properties['EgressDnsPtr']) -and
+                ($null -ne $nc.PSObject.Properties['DnsProtocol']) -and
+                ($null -ne $nc.PSObject.Properties['DnsServerPoP']) -and
+                ($null -ne $nc.PSObject.Properties['ExternalIpv6'])
+
+            myip
+            Write-Output ('HIZ_R4B_OK:' + $hasR4b)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HIZ_R4B_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'AG & IP KIMLIGI'
+    }
+
+    It 'F26.4: Get-ArsenikNetworkContext offline/1ms timeout HttpClient boundary completes in under 5s without throwing' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $c = New-ArsenikHttpClient -TimeoutSec 1
+            $c.Timeout = [TimeSpan]::FromMilliseconds(1)
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $ctx = Get-ArsenikNetworkContext -HttpClient $c
+                $sw.Stop()
+                Write-Output ('FAST_OK:' + ($null -ne $ctx -and $sw.ElapsedMilliseconds -lt 5000))
+            } finally {
+                if ($c) { $c.Dispose() }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'FAST_OK:True'
+    }
+}
