@@ -729,11 +729,27 @@ function global:Get-ArsenikGitBranch {
         }
     }
 
+    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+    $savedLastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
+    $prevEap = $ErrorActionPreference
     try {
+        $ErrorActionPreference = 'Continue'
         $branch = & git rev-parse --abbrev-ref HEAD 2>$null
-        if ($branch -and $branch -ne 'HEAD') { return $branch.Trim() }
-        if ($branch -eq 'HEAD') { return (& git rev-parse --short HEAD 2>$null) }
-    } catch { $null = $_ }
+        if ($LASTEXITCODE -eq 0 -and $branch -and $branch -ne 'HEAD') { return $branch.Trim() }
+        if ($LASTEXITCODE -eq 0 -and $branch -eq 'HEAD') {
+            $shortSha = & git rev-parse --short HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and $shortSha) { return $shortSha.Trim() }
+        }
+    } catch {
+        $null = $_
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($hadLastExit) {
+            $global:LASTEXITCODE = $savedLastExit
+        } else {
+            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+        }
+    }
 
     return $null
 }

@@ -240,6 +240,7 @@ $gitSurvives = $true
 $gitErrors = @()
 
 try {
+    $global:LASTEXITCODE = 0
     # Subtest 6A: Corrupt 0-byte HEAD file
     $gitSubDir = Join-Path $tempDir 'corrupt_head\.git'
     $null = New-Item -ItemType Directory -Path $gitSubDir -Force
@@ -250,37 +251,41 @@ try {
     try {
         $res = Get-ArsenikGitBranch
         if ($res -ne $null) { $gitErrors += "Expected null for 0-byte HEAD, got: $res" }
+        if ($global:LASTEXITCODE -ne 0) { $gitErrors += "Get-ArsenikGitBranch clobbered LASTEXITCODE on 0-byte HEAD to $global:LASTEXITCODE" }
     } catch {
         $gitSurvives = $false
         $gitErrors += "Exception on 0-byte HEAD: " + $_.Exception.Message
     }
     
     # Subtest 6B: Truncated SHA (4 chars instead of 7)
+    $global:LASTEXITCODE = 0
     [System.IO.File]::WriteAllText((Join-Path $gitSubDir 'HEAD'), 'abcd')
     try {
         $res = Get-ArsenikGitBranch
-        # Should return null or handled safely without crashing
+        if ($global:LASTEXITCODE -ne 0) { $gitErrors += "Get-ArsenikGitBranch clobbered LASTEXITCODE on short SHA to $global:LASTEXITCODE" }
     } catch {
         $gitSurvives = $false
         $gitErrors += "Exception on short commit SHA: " + $_.Exception.Message
     }
     
     # Subtest 6C: Corrupt .git worktree pointer file with invalid path
+    $global:LASTEXITCODE = 0
     $wtDir = Join-Path $tempDir 'broken_worktree'
     $null = New-Item -ItemType Directory -Path $wtDir -Force
     [System.IO.File]::WriteAllText((Join-Path $wtDir '.git'), 'gitdir: C:\NonExistentDirectory\FakeGit12345')
     Set-Location -LiteralPath $wtDir
     try {
         $res = Get-ArsenikGitBranch
-        # Should survive gracefully
+        if ($global:LASTEXITCODE -ne 0) { $gitErrors += "Get-ArsenikGitBranch clobbered LASTEXITCODE on dead worktree pointer to $global:LASTEXITCODE" }
     } catch {
         $gitSurvives = $false
         $gitErrors += "Exception on invalid worktree pointer: " + $_.Exception.Message
     }
     
     Set-Location -LiteralPath $saved
+    if ($global:LASTEXITCODE -ne 0) { $gitErrors += "Get-ArsenikGitBranch clobbered LASTEXITCODE to $global:LASTEXITCODE" }
 } finally {
-    try { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    try { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
 }
 
 $gitDetails = if ($gitSurvives -and $gitErrors.Count -eq 0) { "Zero crashes under corrupt HEAD, short SHA, or dead worktree pointer" } else { $gitErrors -join '; ' }
@@ -309,8 +314,13 @@ Record-TestResult -TestId "ADV-IDEMP-01" `
     -Passed $idempotentOk `
     -Details $idempDetails
 
+$passedCount = @($results | Where-Object Status -eq 'PASS').Count
+$failedCount = @($results | Where-Object Status -eq 'FAIL').Count
+
 Write-Host "======================================================================" -ForegroundColor Cyan
-Write-Host (" SUMMARY: {0} PASSED, {1} FAILED" -f ($results | Where-Object Status -eq 'PASS').Count, ($results | Where-Object Status -eq 'FAIL').Count) -ForegroundColor Cyan
+Write-Host (" SUMMARY: {0} PASSED, {1} FAILED" -f $passedCount, $failedCount) -ForegroundColor Cyan
 Write-Host "======================================================================" -ForegroundColor Cyan
 
-return $results
+Write-Output $results
+if ($failedCount -gt 0) { exit 1 }
+exit 0
