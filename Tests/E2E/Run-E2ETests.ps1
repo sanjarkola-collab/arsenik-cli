@@ -30,18 +30,23 @@ if (-not (Test-Path -LiteralPath $frameworkScript)) {
 . $frameworkScript
 
 # Handle -Engine Both / PowerShell / Pwsh delegation if requested and not in target engine
+$tierArg = ($Tier | ForEach-Object { [string]$_ }) -join ','
+$childArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $MyInvocation.MyCommand.Path, '-Tier', $tierArg, '-Engine', 'Current')
+if ($Feature.Count -gt 0) { $childArgs += @('-Feature', ($Feature -join ',')) }
+if ($VerboseOutput) { $childArgs += '-VerboseOutput' }
+
 if ($Engine -eq 'Both') {
     Write-Host "`n==========================================================================" -ForegroundColor Cyan
     Write-Host " [CROSS-ENGINE E2E TEST RUN] Executing on Windows PowerShell 5.1 & PS 7+" -ForegroundColor White
     Write-Host "==========================================================================" -ForegroundColor Cyan
 
     Write-Host "`n>>> [ENGINE 1/2] Windows PowerShell 5.1 (DesktopCLR)..." -ForegroundColor Yellow
-    $p51Result = & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path -Tier $Tier -Engine Current $(if ($VerboseOutput) { '-VerboseOutput' })
+    $p51Result = & powershell.exe @childArgs
     $p51Exit = $LASTEXITCODE
     $p51Result | Out-Host
 
     Write-Host "`n>>> [ENGINE 2/2] PowerShell 7+ (CoreCLR)..." -ForegroundColor Yellow
-    $p7Result = & pwsh.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path -Tier $Tier -Engine Current $(if ($VerboseOutput) { '-VerboseOutput' })
+    $p7Result = & pwsh.exe @childArgs
     $p7Exit = $LASTEXITCODE
     $p7Result | Out-Host
 
@@ -51,10 +56,10 @@ if ($Engine -eq 'Both') {
     Write-Host "==========================================================================" -ForegroundColor Cyan
     exit $(if ($totalFails -gt 255) { 255 } else { $totalFails })
 } elseif ($Engine -eq 'PowerShell' -and $PSVersionTable.PSVersion.Major -gt 5) {
-    & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path -Tier $Tier -Engine Current $(if ($VerboseOutput) { '-VerboseOutput' })
+    & powershell.exe @childArgs
     exit $LASTEXITCODE
 } elseif ($Engine -eq 'Pwsh' -and $PSVersionTable.PSVersion.Major -le 5) {
-    & pwsh.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path -Tier $Tier -Engine Current $(if ($VerboseOutput) { '-VerboseOutput' })
+    & pwsh.exe @childArgs
     exit $LASTEXITCODE
 }
 
