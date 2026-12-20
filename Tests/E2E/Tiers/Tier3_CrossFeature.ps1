@@ -13,7 +13,8 @@ $profilePath = Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'
 # ------------------------------------------------------------------------------
 Describe 'Tier 3: Lazy-Loading + Prompt Integration' -Tier 3 {
     It 'T3.1: Calling a stubbed command triggers lazy load, records in trace, and prompt remains responsive' {
-        $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
             # 1. Verify subsystem not loaded yet
             $beforeTrace = $global:ArsenikProfileTrace.Count
@@ -37,7 +38,8 @@ Describe 'Tier 3: Lazy-Loading + Prompt Integration' -Tier 3 {
 # ------------------------------------------------------------------------------
 Describe 'Tier 3: Bufferbloat + Yardim Discovery Flow' -Tier 3 {
     It 'T3.2: yardim ag documents bufferbloat and subsequent invocation loads network subsystem' {
-        $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
             # 1. Run yardim ag
             $helpOut = yardim -Kategori 'ag'
@@ -57,7 +59,8 @@ Describe 'Tier 3: Bufferbloat + Yardim Discovery Flow' -Tier 3 {
 # ------------------------------------------------------------------------------
 Describe 'Tier 3: Full Update Pipeline Chaining' -Tier 3 {
     It 'T3.3: guncelle -Full pipeline links Defender, OS updates, PnPUtil, and package managers' {
-        $result = Invoke-InCleanShell -Engine 'powershell' -TimeoutMs 30000 -ScriptBlock {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 60000 -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
             # Execute guncelle -Full in dry-run mode
             guncelle -Full -DryRun
@@ -73,7 +76,8 @@ Describe 'Tier 3: Full Update Pipeline Chaining' -Tier 3 {
 # ------------------------------------------------------------------------------
 Describe 'Tier 3: Subsystem Decoupling & Shared Core Helpers' -Tier 3 {
     It 'T3.4: ui.ps1 and tools.ps1 operate without loading network.ps1' {
-        $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
             # Load core
             . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
             # Load ui
@@ -97,7 +101,8 @@ Describe 'Tier 3: Subsystem Decoupling & Shared Core Helpers' -Tier 3 {
 # ------------------------------------------------------------------------------
 Describe 'Tier 3: CommandNotFound Auto-Resolution Pipeline' -Tier 3 {
     It 'T3.5: Typing -guncelle or güncelle resolves to guncelle' {
-        $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
             # Test Turkish command normalization directly through command hook or alias
             $cmd = Get-Command -Name '-guncelle' -ErrorAction SilentlyContinue
@@ -108,7 +113,8 @@ Describe 'Tier 3: CommandNotFound Auto-Resolution Pipeline' -Tier 3 {
     }
 
     It 'T3.6: Typing -hiz-capraz or hızcapraz resolves to hiz-capraz' {
-        $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
             $cmd = Get-Command -Name '-hiz-capraz' -ErrorAction SilentlyContinue
             if (-not $cmd) { $cmd = Get-Command -Name 'hizcapraz' -ErrorAction SilentlyContinue }

@@ -503,4 +503,52 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Match -Actual $result.StdOut -Pattern 'TOTAL_2:True'
         Assert-Match -Actual $result.StdOut -Pattern 'ZOX_1:True'
     }
+
+    It 'T2.28: Runtime scripts have zero tr-TR culture-sensitive regex/case usages and -cmatch preserves uppercase I' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            $prevCulture = [System.Threading.Thread]::CurrentThread.CurrentCulture
+            [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+            try {
+                $iMatchOk = ('Intel.GraphicsDriver' -cmatch '^[A-Za-z0-9._-]+$')
+                $roots = @(
+                    (Join-Path $env:ARSENIK_TEST_ROOT 'Microsoft.PowerShell_profile.ps1'),
+                    (Join-Path $env:ARSENIK_TEST_ROOT 'profile.ps1'),
+                    (Join-Path $env:ARSENIK_TEST_ROOT 'Install-ArsenikProfile.ps1'),
+                    (Join-Path $env:ARSENIK_TEST_ROOT 'ps7\Microsoft.PowerShell_profile.ps1')
+                ) + @(Get-ChildItem -LiteralPath (Join-Path $env:ARSENIK_TEST_ROOT 'subsystems') -Filter '*.ps1' -File | ForEach-Object { $_.FullName })
+                $rxMatch = [regex]'-(?:not)?match\s+[''"][^''"]*\[[^\]]*(?:A-Z|a-z)[^\]]*\][^''"]*[''"]'
+                $rxReplace = [regex]'-replace\s+[''"][^''"]*\[[^\]]*(?:A-Z|a-z)[^\]]*\][^''"]*[''"]'
+                $rxCase = [regex]'\.To(?:Lower|Upper)\s*\(\s*\)'
+                $rxValPat = [regex]'ValidatePattern\s*\(\s*[''"](?!\(\?-i\))[^''"]*(?:A-Z|a-z)[^''"]*[''"]'
+                $offenders = @()
+                foreach ($f in $roots) {
+                    if (-not [System.IO.File]::Exists($f)) { continue }
+                    $lines = [System.IO.File]::ReadAllLines($f)
+                    $inBlock = $false
+                    for ($i = 0; $i -lt $lines.Count; $i++) {
+                        $line = $lines[$i]
+                        $trim = $line.Trim()
+                        if ($trim -match '^<#') { $inBlock = $true }
+                        if ($inBlock) {
+                            if ($trim -match '#>') { $inBlock = $false }
+                            continue
+                        }
+                        if ($trim -match '^#') { continue }
+                        if ($rxMatch.IsMatch($line) -or $rxReplace.IsMatch($line) -or $rxCase.IsMatch($line) -or $rxValPat.IsMatch($line)) {
+                            $offenders += ("{0}:{1}" -f (Split-Path -Leaf $f), ($i + 1))
+                        }
+                    }
+                }
+                Write-Output ('TR_I_OK:' + $iMatchOk)
+                Write-Output ('TR_OFFENDERS:' + $offenders.Count)
+                if ($offenders.Count -gt 0) { Write-Output ('TR_LIST:' + ($offenders -join ',')) }
+            } finally {
+                [System.Threading.Thread]::CurrentThread.CurrentCulture = $prevCulture
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'TR_I_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'TR_OFFENDERS:0'
+    }
 }

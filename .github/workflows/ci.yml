@@ -7,6 +7,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -16,7 +19,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify UTF-8 BOM and AST syntax (PS 5.1 & PS 7+)
         shell: pwsh
@@ -45,6 +48,37 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Run PSScriptAnalyzer Security & Quality Gate
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force
+          $targets = @(
+            'Microsoft.PowerShell_profile.ps1',
+            'profile.ps1',
+            'Install-ArsenikProfile.ps1',
+            'ps7\Microsoft.PowerShell_profile.ps1'
+          ) + @(Get-ChildItem -Path 'subsystems', 'Tests', 'Tests\E2E', 'Tests\E2E\Tiers' -Filter '*.ps1' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $highRules = @(
+            'PSAvoidUsingEmptyCatchBlock',
+            'PSAvoidUsingInvokeExpression',
+            'PSAvoidUsingPlainTextForPassword',
+            'PSAvoidUsingConvertToSecureStringWithPlainText'
+          )
+          $blocking = @()
+          foreach ($t in $targets) {
+            if (-not (Test-Path -LiteralPath $t -PathType Leaf)) { continue }
+            $findings = @(Invoke-ScriptAnalyzer -Path $t -Severity Error, Warning)
+            $blocking += @($findings | Where-Object { [string]$_.Severity -in @('Error', 'ParseError') -or $_.RuleName -in $highRules })
+          }
+          if ($blocking.Count -gt 0) {
+            $blocking | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize | Out-String -Width 4096 | Write-Host
+            Write-Host "::error::PSScriptAnalyzer gate failed with $($blocking.Count) blocking finding(s)."
+            exit 1
+          }
+          Write-Host "PSScriptAnalyzer gate passed: 0 errors, 0 high-signal findings."
+
       - name: Test Installer and Dual-Engine Profile Load
         shell: pwsh
         run: |
@@ -67,7 +101,7 @@ jobs:
         run: |
           & .\Tests\Adversarial_M1_Challenger.ps1
 
-      - name: Run Dual-Engine E2E Suite (Tier 1 & 2)
+      - name: Run Dual-Engine E2E Suite (Tier 1, 2 & 3)
         shell: pwsh
         run: |
-          & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2 -Engine Both
+          & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2,3 -Engine Both

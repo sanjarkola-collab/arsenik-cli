@@ -3630,22 +3630,70 @@ function global:nextdns-durum {
         Salt-okunur NextDNS canli DoH/DoT, CLI servisi, Windows DoH ve yerel kasa durum panosu.
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$Json,
+        [ValidateRange(1, 30)]
+        [int]$TimeoutSec = 6
+    )
 
-    if (-not $global:ArsenikUiLoaded) {
+    if (-not $Json -and -not $global:ArsenikUiLoaded) {
         $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
         if (Test-Path -LiteralPath $uiPath) { . $uiPath }
     }
 
-    Write-ArsenikBanner -Title 'NEXTDNS DURUM | Canli DoH / CLI / Kasa' -Accent 'Cyan'
-
     $ndInfo = $null
     try {
-        $ndInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io/' -Headers @{ Accept = 'application/json' } -TimeoutSec 6 -ErrorAction Stop
+        $ndInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io/' -Headers @{ Accept = 'application/json' } -TimeoutSec $TimeoutSec -ErrorAction Stop
     } catch { $null = $_ }
 
+    $isOk = ($null -ne $ndInfo -and $ndInfo.status -eq 'ok')
+    $cliCmd = Get-Command -Name 'nextdns' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $cliStatus = 'Kurulu degil'
+    if ($cliCmd) {
+        try {
+            $rawCli = (& $cliCmd.Source status 2>&1 | Out-String).Trim()
+            $cliStatus = if ($rawCli) { $rawCli } else { 'kurulu' }
+        } catch { $cliStatus = 'durum okunamadi' }
+    }
+
+    $dohList = @()
+    try {
+        $dohList = @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.AutoUpgrade -eq $true -and $_.DohTemplate -like '*nextdns.io*' })
+    } catch { $null = $_ }
+
+    $vaultPath = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'winutil\nextdns-config.json' } else { '' }
+    $vaultPresent = $false
+    $apiKeySaved = $false
+    $vaultReadable = $false
+    if ($vaultPath -and (Test-Path -LiteralPath $vaultPath -PathType Leaf)) {
+        $vaultPresent = $true
+        try {
+            $meta = [IO.File]::ReadAllText($vaultPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            $apiKeySaved = ($null -ne $meta.PSObject.Properties['ApiKeyProtected'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.ApiKeyProtected))
+            $vaultReadable = $true
+        } catch { $null = $_ }
+    }
+
+    if ($Json) {
+        $ndObj = [ordered]@{
+            Status          = if ($isOk) { 'ok' } else { 'unreachable' }
+            Protocol        = if ($isOk) { [string]$ndInfo.protocol } else { $null }
+            Server          = if ($isOk) { [string]$ndInfo.server } else { $null }
+            Anycast         = if ($isOk) { [bool]$ndInfo.anycast } else { $null }
+            ClientName      = if ($isOk -and $ndInfo.clientName) { [string]$ndInfo.clientName } else { $null }
+            DeviceName      = if ($isOk -and $ndInfo.deviceName) { [string]$ndInfo.deviceName } else { $null }
+            CliStatus       = $cliStatus
+            WindowsDohCount = $dohList.Count
+            VaultPresent    = $vaultPresent
+            ApiKeySaved     = $apiKeySaved
+        }
+        return ($ndObj | ConvertTo-Json -Depth 3)
+    }
+
+    Write-ArsenikBanner -Title 'NEXTDNS DURUM | Canli DoH / CLI / Kasa' -Accent 'Cyan'
+
     Write-ArsenikSection -Title 'CANLI BAGLANTI (test.nextdns.io)' -Accent 'Blue'
-    if ($ndInfo -and $ndInfo.status -eq 'ok') {
+    if ($isOk) {
         $protoOk = ($ndInfo.protocol -in @('DOH', 'DOT', 'DOQ'))
         Write-ArsenikKV -Key 'Durum'      -Value 'AKTIF (ok)' -ValueColor 'Green'
         Write-ArsenikKV -Key 'Protokol'   -Value ([string]$ndInfo.protocol) -ValueColor $(if ($protoOk) { 'Green' } else { 'Amber' })
@@ -3658,29 +3706,13 @@ function global:nextdns-durum {
     Write-ArsenikSectionEnd
 
     Write-ArsenikSection -Title 'NEXTDNS CLI & WINDOWS DOH' -Accent 'Purple'
-    $cliCmd = Get-Command -Name 'nextdns' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    $cliStatus = 'Kurulu degil'
-    if ($cliCmd) {
-        try {
-            $rawCli = (& $cliCmd.Source status 2>&1 | Out-String).Trim()
-            $cliStatus = if ($rawCli) { $rawCli } else { 'kurulu' }
-        } catch { $cliStatus = 'durum okunamadi' }
-    }
     Write-ArsenikKV -Key 'NextDNS CLI' -Value $cliStatus -ValueColor $(if ($cliStatus -eq 'running') { 'Green' } elseif ($cliCmd) { 'Amber' } else { 'Muted' })
-
-    $dohList = @()
-    try {
-        $dohList = @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.AutoUpgrade -eq $true -and $_.DohTemplate -like '*nextdns.io*' })
-    } catch { $null = $_ }
     Write-ArsenikKV -Key 'Windows DoH' -Value ("{0} aktif NextDNS sablonu" -f $dohList.Count) -ValueColor $(if ($dohList.Count -gt 0) { 'Green' } else { 'Amber' })
 
-    $vaultPath = Join-Path $env:LOCALAPPDATA 'winutil\nextdns-config.json'
-    if (Test-Path -LiteralPath $vaultPath -PathType Leaf) {
-        try {
-            $meta = [IO.File]::ReadAllText($vaultPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-            $hasKey = ($null -ne $meta.PSObject.Properties['ApiKeyProtected'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.ApiKeyProtected))
-            Write-ArsenikKV -Key 'Yerel DPAPI Kasa' -Value ("Mevcut (API Anahtari: {0})" -f $(if ($hasKey) { 'Sifreli Kayitli' } else { 'Yok' })) -ValueColor 'Green'
-        } catch {
+    if ($vaultPresent) {
+        if ($vaultReadable) {
+            Write-ArsenikKV -Key 'Yerel DPAPI Kasa' -Value ("Mevcut (API Anahtari: {0})" -f $(if ($apiKeySaved) { 'Sifreli Kayitli' } else { 'Yok' })) -ValueColor 'Green'
+        } else {
             Write-ArsenikKV -Key 'Yerel DPAPI Kasa' -Value 'Okunamadi' -ValueColor 'Amber'
         }
     } else {

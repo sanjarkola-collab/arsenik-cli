@@ -162,7 +162,7 @@ function global:Get-ArsenikWingetUpgradeList {
             for ($i = $sepIdx + 1; $i -lt $lines.Count; $i++) {
                 $line = $lines[$i]
                 if ([string]::IsNullOrWhiteSpace($line) -or $line -match '(?i)^\d+\s+(?:upgrades available|yukseltme var|guncellestirme kullanilabilir|paket)') { break }
-                if ($line -match '^\s*(?<Name>.+?)\s{2,}(?<Id>[A-Za-z0-9_\-\.\\]+)\s{2,}(?<Ver>\S+)\s{2,}(?<Avail>\S+)') {
+                if ($line -cmatch '^\s*(?<Name>.+?)\s{2,}(?<Id>[A-Za-z0-9_\-\.\\]+)\s{2,}(?<Ver>\S+)\s{2,}(?<Avail>\S+)') {
                     $pName = $Matches['Name'].Trim()
                     $packageId = $Matches['Id'].Trim()
                     $pVer = $Matches['Ver'].Trim()
@@ -1927,7 +1927,7 @@ function global:cliguncelle {
                     $cleanList = Remove-ArsenikAnsiAndSpinner -Text $listProc.Output
                     $toolNames = [System.Collections.Generic.List[string]]::new()
                     foreach ($line in ($cleanList -split "`r?`n")) {
-                        if ($line -match '^([A-Za-z0-9._-]+)\s+v\S+') {
+                        if ($line -cmatch '^([A-Za-z0-9._-]+)\s+v\S+') {
                             $toolNames.Add($Matches[1])
                         }
                     }
@@ -3101,9 +3101,12 @@ function global:sistem-saglik {
         Salt-okunur Windows 10/11 sistem, guvenlik, disk ve donanim uyumluluk saglik panosu.
     #>
     [CmdletBinding()]
-    param([switch]$Deep)
+    param(
+        [switch]$Deep,
+        [switch]$Json
+    )
 
-    if (-not $global:ArsenikUiLoaded) {
+    if (-not $Json -and -not $global:ArsenikUiLoaded) {
         $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
         if (Test-Path -LiteralPath $uiPath) { . $uiPath }
     }
@@ -3114,6 +3117,13 @@ function global:sistem-saglik {
     $dispVer = if ($cv -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } else { '-' }
     $pendingReboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
                      (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+
+    $firmwareType = if ($env:firmware_type) { [string]$env:firmware_type } else { 'Bilinmiyor' }
+    $bootPartStyle = 'Bilinmiyor'
+    try {
+        $bootDisk = Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.IsBoot -eq $true } | Select-Object -First 1
+        if ($bootDisk -and $bootDisk.PartitionStyle) { $bootPartStyle = [string]$bootDisk.PartitionStyle }
+    } catch { $null = $_ }
 
     $secureBoot = 'N/A'
     try { $secureBoot = [string](Confirm-SecureBootUEFI) } catch { $secureBoot = 'N/A' }
@@ -3127,6 +3137,30 @@ function global:sistem-saglik {
         $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($cpu) { $vtx = [string]$cpu.VirtualizationFirmwareEnabled }
     } catch { $null = $_ }
+
+    $wslInstalled = $false
+    try {
+        $wslSvc = Get-Service -Name 'WSLService', 'LxssManager' -ErrorAction SilentlyContinue
+        $wslReg = Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss'
+        $wslInstalled = ($null -ne $wslSvc) -or $wslReg
+    } catch { $null = $_ }
+    $wslVtxMismatch = ($vtx -eq 'False' -and $wslInstalled)
+
+    $brokenWmicTasks = @()
+    try {
+        $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })
+        foreach ($tk in $tasks) {
+            foreach ($act in @($tk.Actions)) {
+                $exec = if ($act.Execute) { [string]$act.Execute } else { '' }
+                $arg = if ($act.Arguments) { [string]$act.Arguments } else { '' }
+                if ($exec -match '(?i)(^|\\)wmic(\.exe)?$|CheckStatus\.bat$' -or $arg -match '(?i)CheckStatus\.bat') {
+                    $brokenWmicTasks += ($tk.TaskPath + $tk.TaskName)
+                    break
+                }
+            }
+        }
+    } catch { $null = $_ }
+
     $badPnp = @()
     try { $badPnp = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' }) } catch { $null = $_ }
     $stoppedAuto = @()
@@ -3139,19 +3173,55 @@ function global:sistem-saglik {
     } catch { $null = $_ }
 
     $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
-    $freeGb = if ($sysDrive) { [math]::Round($sysDrive.Free / 1GB, 1) } else { 0 }
+    $freeGb = if ($sysDrive) { [math]::Round($sysDrive.Free / 1GB, 1) } else { 0.0 }
     $tempMb = 0.0
     try {
         $tSum = (Get-ChildItem -LiteralPath $env:TEMP -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
         if ($tSum) { $tempMb = [math]::Round($tSum / 1MB, 1) }
     } catch { $null = $_ }
 
+    $deepChecks = $null
+    if ($Deep) {
+        $dism = (dism /online /cleanup-image /checkhealth 2>&1 | Select-String -Pattern 'corruption|bozulma|successfully|basariyla' | Select-Object -First 1)
+        $wmi = (winmgmt /verifyrepository 2>&1 | Select-Object -First 1)
+        $deepChecks = [ordered]@{
+            DismCheckHealth = if ($dism) { $dism.ToString().Trim() } else { 'Tamamlandi' }
+            WmiRepository   = if ($wmi) { $wmi.ToString().Trim() } else { 'Tamamlandi' }
+        }
+    }
+
+    if ($Json) {
+        $reportObj = [ordered]@{
+            DisplayVersion          = $dispVer
+            Build                   = $buildStr
+            PendingReboot           = [bool]$pendingReboot
+            FirmwareType            = $firmwareType
+            BootPartitionStyle      = $bootPartStyle
+            SecureBoot              = $secureBoot
+            Tpm                     = $tpmText
+            VirtualizationEnabled   = $vtx
+            WslVtxMismatch          = [bool]$wslVtxMismatch
+            FreeDiskGB              = $freeGb
+            TempMB                  = $tempMb
+            TrimStatus              = $trimText
+            ProblemPnpCount         = $badPnp.Count
+            StoppedAutoServiceCount = $stoppedAuto.Count
+            BrokenWmicTaskCount     = $brokenWmicTasks.Count
+            DeepChecks              = $deepChecks
+        }
+        return ($reportObj | ConvertTo-Json -Depth 4)
+    }
+
     Write-ArsenikBanner -Title 'SISTEM SAGLIK | Uyumluluk & Donanim Denetimi' -Subtitle ("Surum {0} | Derleme {1}" -f $dispVer, $buildStr) -Accent 'Cyan'
     Write-ArsenikSection -Title 'PLATFORM & GUVENLIK' -Accent 'Blue'
     Write-ArsenikKV -Key 'Bekleyen Yeniden Baslat' -Value $(if ($pendingReboot) { 'EVET' } else { 'Hayir' }) -ValueColor $(if ($pendingReboot) { 'Amber' } else { 'Green' })
+    Write-ArsenikKV -Key 'Firmware / Disk Stili'   -Value ("{0} / {1}" -f $firmwareType, $bootPartStyle) -ValueColor $(if ($firmwareType -eq 'UEFI' -and $bootPartStyle -eq 'GPT') { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'Secure Boot'             -Value $secureBoot -ValueColor $(if ($secureBoot -eq 'True') { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'TPM 2.0'                 -Value $tpmText -ValueColor $(if ($tpmText -like '*Ready=True*') { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'CPU Sanallastirma (VT)'  -Value $vtx -ValueColor $(if ($vtx -eq 'True') { 'Green' } else { 'Amber' })
+    if ($wslVtxMismatch) {
+        Write-ArsenikKV -Key 'WSL / VT-x Uyarisi'  -Value "BIOS'ta Intel VT-x/AMD-V kapali (UEFI girisi: shutdown /r /fw /t 0)" -ValueColor 'Amber'
+    }
     Write-ArsenikSectionEnd
 
     Write-ArsenikSection -Title 'DISK, SURUCU & SERVISLER' -Accent 'Purple'
@@ -3160,14 +3230,13 @@ function global:sistem-saglik {
     Write-ArsenikKV -Key 'SSD TRIM'                -Value $trimText -ValueColor $(if ($trimText -match '=\s*0') { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'Sorunlu PnP Aygiti'      -Value ([string]$badPnp.Count) -ValueColor $(if ($badPnp.Count -eq 0) { 'Green' } else { 'Amber' })
     Write-ArsenikKV -Key 'Durmus Otomatik Servis'  -Value ([string]$stoppedAuto.Count) -ValueColor $(if ($stoppedAuto.Count -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Kirik wmic Gorevi'       -Value ([string]$brokenWmicTasks.Count) -ValueColor $(if ($brokenWmicTasks.Count -eq 0) { 'Green' } else { 'Amber' })
     Write-ArsenikSectionEnd
 
-    if ($Deep) {
+    if ($Deep -and $null -ne $deepChecks) {
         Write-ArsenikSection -Title 'DERIN KONTROL (-Deep)' -Accent 'Cyan'
-        $dism = (dism /online /cleanup-image /checkhealth 2>&1 | Select-String -Pattern 'corruption|bozulma|successfully|basariyla' | Select-Object -First 1)
-        $wmi = (winmgmt /verifyrepository 2>&1 | Select-Object -First 1)
-        Write-ArsenikKV -Key 'DISM CheckHealth' -Value $(if ($dism) { $dism.ToString().Trim() } else { 'Tamamlandi' }) -ValueColor 'Cyan'
-        Write-ArsenikKV -Key 'WMI Deposu'       -Value $(if ($wmi) { $wmi.ToString().Trim() } else { 'Tamamlandi' }) -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'DISM CheckHealth' -Value $deepChecks.DismCheckHealth -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'WMI Deposu'       -Value $deepChecks.WmiRepository -ValueColor 'Cyan'
         Write-ArsenikSectionEnd
     }
     Write-Host ''

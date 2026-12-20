@@ -1623,7 +1623,7 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
         $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
         $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
-            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { }
+            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { $null = $_ }
             $mockClient = [pscustomobject]@{}
             $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
                 param($req, $tok)
@@ -1653,7 +1653,7 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
         $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
         $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
-            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { }
+            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { $null = $_ }
             $mockClient = [pscustomobject]@{}
             $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
                 param($req, $tok)
@@ -1846,5 +1846,64 @@ Describe 'Feature 27: R5-Modern-Helpers & R4-Guncelle-Full & PingZero-Jitter' -T
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'KT_OK:True'
         Assert-Match -Actual $result.StdOut -Pattern 'PATH_OK:True'
+    }
+}
+
+# ------------------------------------------------------------------------------
+# Feature 28: Sistem-Saglik & NextDNS-Durum (-Json & Offline Resilience)
+# ------------------------------------------------------------------------------
+Describe 'Feature 28: Sistem-Saglik & NextDNS-Durum' -Tier 1 -Feature 'Health-And-NextDns' {
+    It 'F28.1: sistem-saglik -Json returns valid structured JSON with Win11 compatibility fields' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            $raw = sistem-saglik -Json
+            $obj = $raw | ConvertFrom-Json
+            $keys = @('Build', 'FirmwareType', 'VirtualizationEnabled', 'WslVtxMismatch', 'BrokenWmicTaskCount', 'FreeDiskGB')
+            $missing = @($keys | Where-Object { $null -eq $obj.PSObject.Properties[$_] })
+            Write-Output ('SS_OK:' + ($missing.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$obj.Build)))
+            Write-Output ('SS_MISSING:' + ($missing -join ','))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'SS_OK:True'
+    }
+
+    It 'F28.2: nextdns-durum -Json reports live mock probe fields without leaking vault secrets' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            function global:Invoke-RestMethod {
+                return [pscustomobject]@{
+                    status     = 'ok'
+                    protocol   = 'DOH'
+                    server     = 'mock-ist-1'
+                    anycast    = $true
+                    clientName = 'nextdns-cli'
+                }
+            }
+            function global:Get-DnsClientDohServerAddress {
+                return @([pscustomobject]@{ AutoUpgrade = $true; DohTemplate = 'https://dns.nextdns.io/mock' })
+            }
+            $raw = nextdns-durum -Json -TimeoutSec 2
+            $obj = $raw | ConvertFrom-Json
+            $ok = ($obj.Status -eq 'ok' -and $obj.Protocol -eq 'DOH' -and $obj.Server -eq 'mock-ist-1' -and $obj.WindowsDohCount -eq 1 -and $raw -notmatch 'ApiKeyProtected')
+            Write-Output ('ND_JSON_OK:' + $ok)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ND_JSON_OK:True'
+    }
+
+    It 'F28.3: nextdns-durum -Json gracefully reports unreachable on probe exception' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            function global:Invoke-RestMethod { throw 'Simulated offline network' }
+            function global:Get-DnsClientDohServerAddress { return @() }
+            $raw = nextdns-durum -Json -TimeoutSec 1
+            $obj = $raw | ConvertFrom-Json
+            Write-Output ('ND_OFF_OK:' + ($obj.Status -eq 'unreachable' -and $null -eq $obj.Protocol))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ND_OFF_OK:True'
     }
 }

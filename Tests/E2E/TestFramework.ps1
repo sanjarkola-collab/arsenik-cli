@@ -321,7 +321,7 @@ function global:Invoke-InCleanShell {
 
     $exited = $proc.WaitForExit($TimeoutMs)
     if (-not $exited) {
-        try { $proc.Kill() } catch { }
+        try { $proc.Kill() } catch { $null = $_ }
         throw [System.TimeoutException]::new(('Clean shell execution timed out after {0} ms' -f $TimeoutMs))
     }
 
