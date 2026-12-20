@@ -90,6 +90,7 @@ flowchart LR
 | `cliguncelle` / `cli-guncelle` | `npm`, `pip`, `pipx`, `uv`, `cargo`, `dotnet tool`, `pnpm`, `bun`, `gh`, `scoop`, `choco` güncelleyici; genel `npm`/`pip`/`uv` hata ve kilit izolasyonu (`-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules`, `-DryRun`) |
 | `donanim-guncelle` | Donanım & PnP sürücü tarama/onarım (`-ProblemOnly`, `-Scan`, `-Install`, `-DryRun`) |
 | `temizle` | 24 saatten eski güvenli Temp/CrashDump/DNS temizliği (`-GeriDonusum`, `-IncludePrefetch`) |
+| `sistem-saglik` | Disk, SSD TRIM, TPM, SecureBoot, VT-x, sorunlu PnP aygıtı ve durmuş servis panosu (`-Deep`) |
 | `durum` | CPU, GPU, RAM, disk ve IPv4 TrueColor HUD özeti |
 | `otokapat <süre>` | Zaman ayarlı kapatma (`45`, `2 saat`, `01:30`, `-Test` \| iptal: `iptalkapat`) |
 | `admin` / `yukselt` | Yönetici (Admin) terminali veya komutu güvenli `-EncodedCommand` ile başlatır |
@@ -103,13 +104,13 @@ flowchart LR
 | `bufferbloat` / `waveform` | Yük altında gecikme ve Waveform notu (`A+` – `F`) + `Bloat Kaynagi` teşhisi |
 | `pingzero` | Oyun sunucuları (Riot TR, CS2 Viyana/Frankfurt, Blizzard) paralel ICMP + TCP 443 ping/jitter |
 | `dpi [ac\|kapat\|durum\|tara]` | GoodbyeDPI sansür engeli yönetimi ve erişim testi |
-| `dnstest` / `dnsleak` / `myip` | DoH çözümleme hızı, DNS sızıntı denetimi ve tam IPv4/IPv6 CIDR, geçit, DoH/proxy (`nextdns.exe`), Egress DNS PTR/PoP & ASN kimliği |
+| `dnstest` / `dnsleak` / `nextdns-durum` / `myip` | DoH çözümleme hızı, DNS sızıntı denetimi, canlı NextDNS CLI/DPAPI kasa panosu ve tam IPv4/IPv6 CIDR, geçit, DoH/proxy (`nextdns.exe`), Egress DNS PTR/PoP & ASN kimliği |
 | `flushdns` / `ports` / `killport` | DNS önbelleği temizleme, dinleyen TCP portları listeleme ve port kapatma |
 
 ### Araçlar ve Git (`core.ps1`, `tools.ps1`)
 | Komut | Açıklama |
 |---|---|
-| `arsenik-doktor` | Profil sağlığı, yüklü alt sistemler ve 19 CLI aracı envanteri |
+| `arsenik-doktor` | Profil sağlığı, yüklü alt sistemler ve 24 CLI aracı envanteri |
 | `ai <soru>` / `freellm` | Failover yapay zeka asistanı (pipeline destekli) |
 | `ytd` / `ytmp3` | YouTube en yüksek kalite MP4 / MP3 indirici (`yt-dlp`) |
 | `ll` / `la` / `tree` / `view` | `eza` dosya listesi/ağaç görünümü ve `bat` renkli dosya görüntüleyici |

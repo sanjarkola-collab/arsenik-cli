@@ -46,6 +46,7 @@ function global:yardim {
         & $addRow 'cliguncelle'      'CLI araclarini gunceller (npm, pip, uv, gh, bun)' $t.Amber
         & $addRow 'donanim-guncelle' 'Donanim ve PnP surucu tarama/onarim (-Install)' $t.Amber
         & $addRow 'temizle'          'Temp, onbellek ve cop kutusunu temizler' $t.Amber
+        & $addRow 'sistem-saglik'    'Disk, TPM, VT-x, servis ve uyumluluk (-Deep)' $t.Amber
         & $addRow 'durum'            'CPU, GPU, RAM, disk ve IPv4 ozeti' $t.Amber
         & $addRow 'otokapat <sure>'  'Zaman ayarli kapatma (iptal: iptalkapat)' $t.Amber
         & $addRow 'admin / yukselt'  'Yonetici (Admin) terminal/komut baslatir' $t.Amber
@@ -60,6 +61,7 @@ function global:yardim {
         & $addRow 'pingzero'         'Oyun sunuculari canli ping, P95 ve jitter olcumu' $t.Cyan
         & $addRow 'dpi [ac|kapat]'   'Sansur engeli yonetimi (dpi-durum / sansur-tara)' $t.Cyan
         & $addRow 'dnsleak / myip'   'DNS sizinti denetimi | tam IP, gecit ve DoH kimligi' $t.Cyan
+        & $addRow 'nextdns-durum'    'Canli NextDNS DoH/DoT, CLI ve DPAPI kasa durumu' $t.Cyan
         & $addRow 'flushdns'         'DNS cozucu onbellegini temizler' $t.Cyan
         & $addRow 'ports / killport' 'Acik portlari listeler veya <port> kapatir' $t.Cyan
     }

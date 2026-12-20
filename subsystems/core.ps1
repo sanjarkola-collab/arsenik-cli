@@ -310,10 +310,10 @@ function global:Import-KaanProfileFunction {
         'durum'='system'; 'uptime'='system'; 'admin'='system'; 'sudo'='system'; 'su'='system'; 'yukselt'='system';
         'guncelle'='system'; 'güncelle'='system'; '-guncelle'='system'; 'guncelle-tam'='system'; 'güncelle-tam'='system'; 'guncelle-sistem'='system'; 'güncelle-sistem'='system';
         'cliguncelle'='system'; 'cli-guncelle'='system'; 'cligüncelle'='system';
-        'donanim-guncelle'='system'; 'donanım-güncelle'='system'; 'driverguncelle'='system'; 'driver-liste'='system';
+        'donanim-guncelle'='system'; 'donanım-güncelle'='system'; 'driverguncelle'='system'; 'driver-liste'='system'; 'sistem-saglik'='system'; 'sistem-sağlık'='system';
         'otokapat'='system'; 'iptalkapat'='system'; 'temizle'='system'; 'wau'='system';
         'bufferbloat'='network'; 'hiz-capraz'='network'; 'hizcapraz'='network'; '-hiz-capraz'='network'; 'speedtest'='network'; 'librespeed'='network'; 'pingzero'='network';
-        'fast'='network'; 'dnstest'='network'; 'dns-test'='network'; 'dnsleak'='network'; 'dns'='network'; 'dnsleaktest'='network'; 'flushdns'='network'; 'dns-temizle'='network';
+        'fast'='network'; 'dnstest'='network'; 'dns-test'='network'; 'dnsleak'='network'; 'dns'='network'; 'dnsleaktest'='network'; 'flushdns'='network'; 'dns-temizle'='network'; 'nextdns-durum'='network';
         'ports'='network'; 'portlar'='network'; 'acik-portlar'='network'; 'suphe'='network'; 'killport'='network'; 'findport'='network';
         'myip'='network'; 'benim-ip'='network'; 'ytd'='network'; 'ytmp3'='network';
         'waveform'='network'; 'waveform-cli'='network'; 'waveform-test'='network';
@@ -631,6 +631,11 @@ function global:arsenik-doktor {
         @{ Name = 'rg';         Cmd = 'rg.exe';             Args = @('--version') },
         @{ Name = 'fd';         Cmd = 'fd.exe';             Args = @('--version') },
         @{ Name = 'gh';         Cmd = 'gh.exe';             Args = @('--version') },
+        @{ Name = 'delta';      Cmd = 'delta.exe';          Args = @('--version') },
+        @{ Name = 'starship';   Cmd = 'starship.exe';       Args = @('--version') },
+        @{ Name = 'lazygit';    Cmd = 'lazygit.exe';        Args = @('--version') },
+        @{ Name = 'nextdns';    Cmd = 'nextdns.exe';        Args = @('version') },
+        @{ Name = 'bun';        Cmd = 'bun.exe';            Args = @('--version') },
         @{ Name = 'speedtest';  Cmd = 'speedtest.exe';      Args = @('--version') },
         @{ Name = 'librespeed'; Cmd = 'librespeed-cli.exe'; Args = @('--version') },
         @{ Name = 'iperf3';     Cmd = 'iperf3.exe';         Args = @('--version') },
@@ -650,7 +655,7 @@ function global:arsenik-doktor {
             try {
                 $raw = (& $found.Source @($tool.Args) 2>$null | Select-Object -First 1)
                 if ($raw) { $ver = ([string]$raw).Trim() }
-            } catch { }
+            } catch { $null = $_ }
             $badge = Format-ArsenikBadge -Text 'OK' -Level 'OK'
             $verShort = Format-ArsenikTruncate -Text $ver -MaxLength 44
             Write-Host ("  {0} {1,-12}{2} {3}{4}{2}" -f $badge, $tool.Name, $t.Reset, $t.Text, $verShort)

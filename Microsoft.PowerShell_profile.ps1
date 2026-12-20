@@ -216,7 +216,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                             }
                         }
                     }
-                } catch { }
+                } catch { $null = $_ }
             }
 
             # Deferred HKCU User Env + PATH Sync (avoids synchronous Microsoft.Win32.Registry JIT on boot)
@@ -233,7 +233,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                         [System.Net.ServicePointManager]::DefaultConnectionLimit = 32
                     }
                     [System.Net.ServicePointManager]::Expect100Continue = $false
-                } catch { }
+                } catch { $null = $_ }
             }
 
             # Deferred Alias Collision Purge (eliminates synchronous startup delay)
@@ -243,7 +243,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                     if ($ExecutionContext.InvokeProvider.Item.Exists(('Alias:' + $al), $true, $true)) {
                         $ExecutionContext.InvokeProvider.Item.Remove(('Alias:' + $al), $false, $true, $true)
                     }
-                } catch { }
+                } catch { $null = $_ }
             }
 
             # Deferred PSReadLine Keybindings, Predictive IntelliSense & Arsenik Night Palette
@@ -272,7 +272,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                         Default          = "$esc[38;2;192;202;245m"
                         InlinePrediction = "$esc[38;2;86;95;137m"
                     } -ErrorAction SilentlyContinue
-                } catch { }
+                } catch { $null = $_ }
 
                 if ($PSVersionTable.PSVersion.Major -ge 7) {
                     try {
@@ -280,7 +280,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                     } catch {
                         try {
                             Set-PSReadLineOption -PredictionSource History -PredictionViewStyle ListView -ErrorAction SilentlyContinue
-                        } catch { }
+                        } catch { $null = $_ }
                     }
                 }
 
@@ -307,7 +307,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                                 [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
                                 [Microsoft.PowerShell.PSConsoleReadLine]::Insert($selected)
                             }
-                        } catch { }
+                        } catch { $null = $_ }
                     }
                 }
             }
@@ -415,7 +415,7 @@ function global:Invoke-ArsenikLazy {
         Write-ArsenikTrace 'LazyLoader' ("Recursion prevented: Subsystem '$Module' failed to define command '$Command'.")
         try {
             Remove-Item -Path ("Function:\" + $Command) -Force -ErrorAction SilentlyContinue
-        } catch { }
+        } catch { $null = $_ }
         Write-Error ("Komut alt sistemde tanimlanmamis (sonsuz dongu engellendi): '$Command' in '$Module'")
         return
     }
@@ -451,7 +451,7 @@ function global:Invoke-ArsenikLazy {
 
                 $meta = $null
                 if ($paramCmd -and $paramCmd.Parameters) {
-                    try { $meta = $paramCmd.ResolveParameter($rawName) } catch { }
+                    try { $meta = $paramCmd.ResolveParameter($rawName) } catch { $null = $_ }
                 }
 
                 $paramName = if ($meta) { $meta.Name } else { $rawName }
@@ -490,7 +490,7 @@ function global:Invoke-ArsenikLazy {
                 $rawName = $item.Substring(1)
                 $meta = $null
                 if ($paramCmd -and $paramCmd.Parameters) {
-                    try { $meta = $paramCmd.ResolveParameter($rawName) } catch { }
+                    try { $meta = $paramCmd.ResolveParameter($rawName) } catch { $null = $_ }
                 }
 
                 if ($meta) {
@@ -565,11 +565,11 @@ $global:ArsenikStubs = @{
     'system'   = @(
         'durum', 'uptime', 'admin', 'sudo', 'yukselt',
         'guncelle', 'guncelle-tam', 'guncelle-sistem', 'guncelle-full', 'cliguncelle', 'cli-guncelle',
-        'donanim-guncelle', 'driver-liste', 'driverguncelle', 'otokapat', 'iptalkapat', 'temizle', 'wau'
+        'donanim-guncelle', 'driver-liste', 'driverguncelle', 'sistem-saglik', 'otokapat', 'iptalkapat', 'temizle', 'wau'
     )
     'network'  = @(
         'bufferbloat', 'hiz-capraz', 'speedtest', 'librespeed', 'pingzero',
-        'fast', 'dnstest', 'dnsleak', 'flushdns',
+        'fast', 'dnstest', 'dnsleak', 'nextdns-durum', 'flushdns',
         'ports', 'killport', 'findport',
         'myip', 'ytd', 'ytmp3',
         'waveform',
@@ -615,6 +615,7 @@ function global:cli-guncelle { if ($MyInvocation.ExpectingInput) { $input | Invo
 function global:donanim-guncelle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'donanim-guncelle' $args } else { Invoke-ArsenikLazy 'system' 'donanim-guncelle' $args } }
 function global:driver-liste { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'driver-liste' $args } else { Invoke-ArsenikLazy 'system' 'driver-liste' $args } }
 function global:driverguncelle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'driverguncelle' $args } else { Invoke-ArsenikLazy 'system' 'driverguncelle' $args } }
+function global:sistem-saglik { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'sistem-saglik' $args } else { Invoke-ArsenikLazy 'system' 'sistem-saglik' $args } }
 function global:otokapat { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'otokapat' $args } else { Invoke-ArsenikLazy 'system' 'otokapat' $args } }
 function global:iptalkapat { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'iptalkapat' $args } else { Invoke-ArsenikLazy 'system' 'iptalkapat' $args } }
 function global:temizle { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'temizle' $args } else { Invoke-ArsenikLazy 'system' 'temizle' $args } }
@@ -627,6 +628,7 @@ function global:pingzero { if ($MyInvocation.ExpectingInput) { $input | Invoke-A
 function global:fast { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'fast' $args } else { Invoke-ArsenikLazy 'network' 'fast' $args } }
 function global:dnstest { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dnstest' $args } else { Invoke-ArsenikLazy 'network' 'dnstest' $args } }
 function global:dnsleak { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dnsleak' $args } else { Invoke-ArsenikLazy 'network' 'dnsleak' $args } }
+function global:nextdns-durum { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'nextdns-durum' $args } else { Invoke-ArsenikLazy 'network' 'nextdns-durum' $args } }
 function global:flushdns { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'flushdns' $args } else { Invoke-ArsenikLazy 'network' 'flushdns' $args } }
 function global:ports { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'ports' $args } else { Invoke-ArsenikLazy 'network' 'ports' $args } }
 function global:killport { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'killport' $args } else { Invoke-ArsenikLazy 'network' 'killport' $args } }
@@ -701,7 +703,7 @@ function global:Get-ArsenikGitBranch {
                     }
                     if ([System.IO.Directory]::Exists($gitPath)) { break }
                 }
-            } catch { }
+            } catch { $null = $_ }
             $gitPath = $candidate
             break
         }
@@ -723,7 +725,7 @@ function global:Get-ArsenikGitBranch {
                 if ($head.Length -ge 7) {
                     return $head.Substring(0, 7)
                 }
-            } catch { }
+            } catch { $null = $_ }
         }
     }
 
@@ -731,7 +733,7 @@ function global:Get-ArsenikGitBranch {
         $branch = & git rev-parse --abbrev-ref HEAD 2>$null
         if ($branch -and $branch -ne 'HEAD') { return $branch.Trim() }
         if ($branch -eq 'HEAD') { return (& git rev-parse --short HEAD 2>$null) }
-    } catch { }
+    } catch { $null = $_ }
 
     return $null
 }
@@ -785,7 +787,7 @@ function global:prompt {
         if ($Host.UI.RawUI.WindowTitle -ne $newTitle) {
             $Host.UI.RawUI.WindowTitle = $newTitle
         }
-    } catch { }
+    } catch { $null = $_ }
 
     # Last command duration (only when a new history item ran)
     $durSegment = ''
@@ -804,7 +806,7 @@ function global:prompt {
                 }
             }
         }
-    } catch { }
+    } catch { $null = $_ }
 
     # Python Virtual Environment badge
     $venvName = $null

@@ -5,6 +5,11 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -61,3 +66,8 @@ jobs:
         shell: powershell
         run: |
           & .\Tests\Adversarial_M1_Challenger.ps1
+
+      - name: Run Dual-Engine E2E Suite (Tier 1 & 2)
+        shell: pwsh
+        run: |
+          & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2 -Engine Both

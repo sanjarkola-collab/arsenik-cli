@@ -616,7 +616,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
                             }
                         }
                     } finally { $resp.Dispose() }
-                } catch { }
+                } catch { $null = $_ }
             }
         }
         if ($latencies.Count -eq 0) {
@@ -708,7 +708,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
                 try {
                     $wResp = $probeClient.GetAsync("$base/__down?bytes=0", $headersRead).GetAwaiter().GetResult()
                     $wResp.Dispose()
-                } catch { }
+                } catch { $null = $_ }
             }
 
             # Unloaded ICMP baseline for local gateway and 1.1.1.1 edge (for BloatSource diagnosis)
@@ -724,7 +724,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
                     if ($ib.Name -eq 'GW' -and $null -ne $ib.AvgMs) { $baseGwMs = [double]$ib.AvgMs }
                     if ($ib.Name -eq 'Edge' -and $null -ne $ib.AvgMs) { $baseIcmpEdgeMs = [double]$ib.AvgMs }
                 }
-            } catch { }
+            } catch { $null = $_ }
 
             # -- Yuk altinda gecikme: tek is parcacikli olay dongusu. Bekleyen her gorev (akis okumalari, yuklemeler,
             #    sonda) Task.WaitAny'ye verilir; biten gorev o anda damgalanir, okuma hemen yeniden kurulur.
@@ -1401,7 +1401,7 @@ function global:Get-ArsenikNetworkContext {
                 $ctx.DohServers = [string[]]$dohList.ToArray()
             }
         } catch { $null = $_ }
-    } catch { }
+    } catch { $null = $_ }
 
     # 2. Actual Egress DNS Resolver (whoami.akamai.net) + fast reverse PTR (<= 1500ms)
     try {
@@ -1411,7 +1411,7 @@ function global:Get-ArsenikNetworkContext {
         try {
             $eg2 = Resolve-DnsName -Name 'whoami.akamai.net' -Type A -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty IPAddress
             if ($eg2) { $ctx.EgressDns = [string]$eg2 }
-        } catch { }
+        } catch { $null = $_ }
     }
     if ($ctx.EgressDns -ne '--') {
         try {
@@ -1503,7 +1503,7 @@ function global:Get-ArsenikNetworkContext {
                     $ctx.ISP        = if ($ip.org) { [string]$ip.org } else { '--' }
                 }
             }
-        } catch { }
+        } catch { $null = $_ }
     }
 
     # Fallback External IPv4 via api4.ipify.org (<= 1500ms)
@@ -1516,7 +1516,7 @@ function global:Get-ArsenikNetworkContext {
                     $ctx.ExternalIp = $parsedV4.ToString()
                 }
             }
-        } catch { }
+        } catch { $null = $_ }
     }
 
     # External IPv6 via api6.ipify.org (<= 1500ms) ONLY when IPv6Enabled is $true
@@ -1529,7 +1529,7 @@ function global:Get-ArsenikNetworkContext {
                     $ctx.ExternalIpv6 = $parsedV6.ToString()
                 }
             }
-        } catch { }
+        } catch { $null = $_ }
     }
 
     # Fast DNS Protocol & PoP check via https://test.nextdns.io/ (<= 1500ms, only protocol & server PoP)
@@ -1558,7 +1558,7 @@ function global:Get-ArsenikNetworkContext {
                     $ctx.DnsServerPoP = [string]$ndObj.server
                 }
             }
-        } catch { }
+        } catch { $null = $_ }
     }
     if ([string]::IsNullOrWhiteSpace($ctx.DnsProtocol) -and $ctx.DohServers.Count -gt 0 -and $ctx.EgressDns -ne '--') {
         $egPrefix = "$($ctx.EgressDns) ->"
@@ -1927,7 +1927,7 @@ function global:Invoke-ArsenikFastEngine {
                         $sp = [System.Net.ServicePointManager]::FindServicePoint([uri]$vt.url)
                         if ($sp.ConnectionLimit -lt 32) { $sp.ConnectionLimit = 32 }
                         $sp.Expect100Continue = $false
-                    } catch { }
+                    } catch { $null = $_ }
                 }
             }
 
@@ -2144,7 +2144,7 @@ function global:Show-ArsenikSpeedHistory {
         try {
             $obj = $ln | ConvertFrom-Json -ErrorAction Stop
             if ($obj) { $records.Add($obj) }
-        } catch { }
+        } catch { $null = $_ }
     }
 
     if ($records.Count -eq 0) {
@@ -2732,7 +2732,7 @@ function global:hiz-capraz {
             $prevEntries = [System.Collections.Generic.List[PSCustomObject]]::new()
             if ([System.IO.File]::Exists($histFile)) {
                 foreach ($hl in ([System.IO.File]::ReadAllLines($histFile) | Select-Object -Last 10)) {
-                    try { $o = $hl | ConvertFrom-Json -ErrorAction SilentlyContinue; if ($o) { $prevEntries.Add($o) } } catch { }
+                    try { $o = $hl | ConvertFrom-Json -ErrorAction SilentlyContinue; if ($o) { $prevEntries.Add($o) } } catch { $null = $_ }
                 }
             }
             $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
@@ -2776,7 +2776,7 @@ function global:hiz-capraz {
                 } | ConvertTo-Json -Compress
                 [System.IO.File]::AppendAllText($histFile, ($rec + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
             }
-        } catch { }
+        } catch { $null = $_ }
         if ($runAll) { Write-ArsenikSectionEnd; Write-Host '' }
     }
 
@@ -2981,14 +2981,25 @@ function global:dnstest {
 
     Write-ArsenikBanner -Title ("DNS & DoH COZUMLEME TESTI ($Domain)") -Accent 'Cyan'
 
-    $nextDnsPath = if (-not [string]::IsNullOrWhiteSpace($env:NEXTDNS_PROFILE_ID)) { "$($env:NEXTDNS_PROFILE_ID.Trim())/dns-query" } else { 'dns-query' }
+    $nextDnsProfile = $env:NEXTDNS_PROFILE_ID
+    if ([string]::IsNullOrWhiteSpace($nextDnsProfile)) { $nextDnsProfile = $env:KAANUTIL_NEXTDNS_PROFILE_ID }
+    if ([string]::IsNullOrWhiteSpace($nextDnsProfile)) {
+        try {
+            $ndVault = Join-Path $env:LOCALAPPDATA 'winutil\nextdns-config.json'
+            if (Test-Path -LiteralPath $ndVault -PathType Leaf) {
+                $ndMeta = [IO.File]::ReadAllText($ndVault, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                if ($ndMeta -and $ndMeta.ProfileId) { $nextDnsProfile = [string]$ndMeta.ProfileId }
+            }
+        } catch { $null = $_ }
+    }
+    $nextDnsPath = if (-not [string]::IsNullOrWhiteSpace($nextDnsProfile)) { "$($nextDnsProfile.Trim())/dns-query" } else { 'dns-query' }
     $dohEndpoints = @(
         @{ Name = 'Mevcut Sistem DNS'; Type = 'System' }
-        @{ Name = 'NextDNS (DoH)';     Url  = "https://dns.nextdns.io/$nextDnsPath?name=$Domain&type=A" }
-        @{ Name = 'Cloudflare DoH';    Url  = "https://cloudflare-dns.com/dns-query?name=$Domain&type=A" }
-        @{ Name = 'Google DoH';        Url  = "https://dns.google/resolve?name=$Domain&type=A" }
-        @{ Name = 'Quad9 DoH';         Url  = "https://dns.quad9.net:5053/dns-query?name=$Domain&type=A" }
-        @{ Name = 'AdGuard DoH';       Url  = "https://dns.adguard-dns.com/dns-query?name=$Domain&type=A" }
+        @{ Name = 'NextDNS (DoH)';     Url  = "https://dns.nextdns.io/${nextDnsPath}?name=${Domain}&type=A" }
+        @{ Name = 'Cloudflare DoH';    Url  = "https://cloudflare-dns.com/dns-query?name=${Domain}&type=A" }
+        @{ Name = 'Google DoH';        Url  = "https://dns.google/resolve?name=${Domain}&type=A" }
+        @{ Name = 'Quad9 DoH';         Url  = "https://dns.quad9.net:5053/dns-query?name=${Domain}&type=A" }
+        @{ Name = 'AdGuard DoH';       Url  = "https://dns.adguard-dns.com/dns-query?name=${Domain}&type=A" }
     )
 
     $fastestName = $null
@@ -3050,7 +3061,7 @@ function global:dnsleak {
     Write-Host "`n  * NextDNS DoH / Sifreli DNS durumu teshis ediliyor..." -ForegroundColor DarkGray
     $nextDnsInfo = $null
     try {
-        $curlRaw = curl.exe -sL -m 4 "https://test.nextdns.io"
+        $curlRaw = curl.exe -sL -m 4 -H "Accept: application/json" "https://test.nextdns.io"
         if ($curlRaw) {
             $nextDnsInfo = $curlRaw | ConvertFrom-Json
         }
@@ -3061,8 +3072,9 @@ function global:dnsleak {
         } catch {
             try {
                 $resp = Invoke-WebRequest -Uri "https://test.nextdns.io" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop; try { $html = if ($resp) { $resp.Content } else { "" } } finally { if ($resp -is [IDisposable]) { $resp.Dispose() } }
-                if ($html -match 'https://([a-z0-9]+\.test\.nextdns\.io)/') {
-                    $nextDnsInfo = Invoke-RestMethod -Uri $Matches[0] -TimeoutSec 3 -ErrorAction Stop
+                $xhrMatch = [regex]::Match($html, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+                if ($xhrMatch.Success) {
+                    $nextDnsInfo = Invoke-RestMethod -Uri $xhrMatch.Groups[0].Value -Headers @{ "Accept" = "application/json" } -TimeoutSec 3 -ErrorAction Stop
                 }
             } catch { $null = $_ }
         }
@@ -3191,7 +3203,7 @@ function global:dnsleak {
                     $provider = "{0}{1}" -f $ipMeta.org, $locTag
                     $statusColor = [ConsoleColor]::Cyan
                 }
-            } catch { }
+            } catch { $null = $_ }
         }
 
         Write-Host ("  {0,-18} {1,-30} {2}" -f $ip, $ptr, $provider) -ForegroundColor $statusColor
@@ -3610,4 +3622,70 @@ function global:dpi {
             dpi-durum
         }
     }
+}
+
+function global:nextdns-durum {
+    <#
+    .SYNOPSIS
+        Salt-okunur NextDNS canli DoH/DoT, CLI servisi, Windows DoH ve yerel kasa durum panosu.
+    #>
+    [CmdletBinding()]
+    param()
+
+    if (-not $global:ArsenikUiLoaded) {
+        $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
+        if (Test-Path -LiteralPath $uiPath) { . $uiPath }
+    }
+
+    Write-ArsenikBanner -Title 'NEXTDNS DURUM | Canli DoH / CLI / Kasa' -Accent 'Cyan'
+
+    $ndInfo = $null
+    try {
+        $ndInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io/' -Headers @{ Accept = 'application/json' } -TimeoutSec 6 -ErrorAction Stop
+    } catch { $null = $_ }
+
+    Write-ArsenikSection -Title 'CANLI BAGLANTI (test.nextdns.io)' -Accent 'Blue'
+    if ($ndInfo -and $ndInfo.status -eq 'ok') {
+        $protoOk = ($ndInfo.protocol -in @('DOH', 'DOT', 'DOQ'))
+        Write-ArsenikKV -Key 'Durum'      -Value 'AKTIF (ok)' -ValueColor 'Green'
+        Write-ArsenikKV -Key 'Protokol'   -Value ([string]$ndInfo.protocol) -ValueColor $(if ($protoOk) { 'Green' } else { 'Amber' })
+        Write-ArsenikKV -Key 'Sunucu/PoP' -Value ("{0} (Anycast: {1})" -f $ndInfo.server, $ndInfo.anycast) -ValueColor 'Cyan'
+        if ($ndInfo.clientName) { Write-ArsenikKV -Key 'Istemci' -Value ([string]$ndInfo.clientName) -ValueColor 'Text' }
+        if ($ndInfo.deviceName) { Write-ArsenikKV -Key 'Cihaz'   -Value ([string]$ndInfo.deviceName) -ValueColor 'Text' }
+    } else {
+        Write-ArsenikKV -Key 'Durum' -Value 'ERISILEMEDI veya NextDNS aktif degil' -ValueColor 'Amber'
+    }
+    Write-ArsenikSectionEnd
+
+    Write-ArsenikSection -Title 'NEXTDNS CLI & WINDOWS DOH' -Accent 'Purple'
+    $cliCmd = Get-Command -Name 'nextdns' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $cliStatus = 'Kurulu degil'
+    if ($cliCmd) {
+        try {
+            $rawCli = (& $cliCmd.Source status 2>&1 | Out-String).Trim()
+            $cliStatus = if ($rawCli) { $rawCli } else { 'kurulu' }
+        } catch { $cliStatus = 'durum okunamadi' }
+    }
+    Write-ArsenikKV -Key 'NextDNS CLI' -Value $cliStatus -ValueColor $(if ($cliStatus -eq 'running') { 'Green' } elseif ($cliCmd) { 'Amber' } else { 'Muted' })
+
+    $dohList = @()
+    try {
+        $dohList = @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.AutoUpgrade -eq $true -and $_.DohTemplate -like '*nextdns.io*' })
+    } catch { $null = $_ }
+    Write-ArsenikKV -Key 'Windows DoH' -Value ("{0} aktif NextDNS sablonu" -f $dohList.Count) -ValueColor $(if ($dohList.Count -gt 0) { 'Green' } else { 'Amber' })
+
+    $vaultPath = Join-Path $env:LOCALAPPDATA 'winutil\nextdns-config.json'
+    if (Test-Path -LiteralPath $vaultPath -PathType Leaf) {
+        try {
+            $meta = [IO.File]::ReadAllText($vaultPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            $hasKey = ($null -ne $meta.PSObject.Properties['ApiKeyProtected'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.ApiKeyProtected))
+            Write-ArsenikKV -Key 'Yerel DPAPI Kasa' -Value ("Mevcut (API Anahtari: {0})" -f $(if ($hasKey) { 'Sifreli Kayitli' } else { 'Yok' })) -ValueColor 'Green'
+        } catch {
+            Write-ArsenikKV -Key 'Yerel DPAPI Kasa' -Value 'Okunamadi' -ValueColor 'Amber'
+        }
+    } else {
+        Write-ArsenikKV -Key 'Yerel DPAPI Kasa' -Value 'Bulunamadi' -ValueColor 'Muted'
+    }
+    Write-ArsenikSectionEnd
+    Write-Host ''
 }

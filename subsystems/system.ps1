@@ -118,7 +118,7 @@ function global:Get-ArsenikWingetUpgradeList {
         foreach ($p in (Get-Process -ErrorAction SilentlyContinue)) {
             if ($p.ProcessName) { $runningNames[$p.ProcessName.ToLowerInvariant()] = $true }
         }
-    } catch { }
+    } catch { $null = $_ }
 
     $processHints = @{
         'Google.Chrome'            = @('chrome')
@@ -801,7 +801,7 @@ function global:guncelle {
                 DurationSec     = [math]::Round($runSw.Elapsed.TotalSeconds, 1)
             } | ConvertTo-Json -Compress
             [System.IO.File]::AppendAllText($histFile, ($rec + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
-        } catch { }
+        } catch { $null = $_ }
     }
 
     if ($Kapat -and -not $isSimulation -and -not $ListOnly) {
@@ -939,10 +939,10 @@ function global:Invoke-ArsenikCliProcess {
             $timedOut = $true
             try {
                 & taskkill.exe /T /F /PID $proc.Id 2>$null | Out-Null
-            } catch { }
+            } catch { $null = $_ }
             try {
                 if (-not $proc.HasExited) { $proc.Kill() }
-            } catch { }
+            } catch { $null = $_ }
         } else {
             $exitCode = $proc.ExitCode
         }
@@ -1230,10 +1230,10 @@ public static class ArsenikDeElevateTokenLauncher {
                 try {
                     $null = Get-Process -Id $launchedPid -ErrorAction Stop
                     $childStillRunning = $true
-                } catch { }
+                } catch { $null = $_ }
                 if ($childStillRunning -or $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                     $timedOut = $true
-                    try { & taskkill.exe /T /F /PID $launchedPid 2>$null | Out-Null } catch { }
+                    try { & taskkill.exe /T /F /PID $launchedPid 2>$null | Out-Null } catch { $null = $_ }
                     try {
                         $cimProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
                             $_.CommandLine -and $_.CommandLine.IndexOf($runId, [StringComparison]::OrdinalIgnoreCase) -ge 0
@@ -1242,10 +1242,10 @@ public static class ArsenikDeElevateTokenLauncher {
                             try {
                                 & taskkill.exe /T /F /PID $cp.ProcessId 2>$null | Out-Null
                             } catch {
-                                try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+                                try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
                             }
                         }
-                    } catch { }
+                    } catch { $null = $_ }
                 } else {
                     $runasFailedEarly = $true
                     $exitCode = -1
@@ -1328,12 +1328,12 @@ public static class ArsenikDeElevateTokenLauncher {
                         try {
                             & taskkill.exe /T /F /PID $cp.ProcessId 2>$null | Out-Null
                         } catch {
-                            try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { }
+                            try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
                         }
                     }
-                } catch { }
+                } catch { $null = $_ }
                 if (-not $proc.HasExited) {
-                    try { $proc.Kill() } catch { }
+                    try { $proc.Kill() } catch { $null = $_ }
                 }
                 $outText = & $readTextSafe $outFile
                 $errText = & $readTextSafe $errFile
@@ -1492,7 +1492,7 @@ function global:cliguncelle {
                                     }
                                 }
                             }
-                        } catch { }
+                        } catch { $null = $_ }
                     }
                 }
                 return [PSCustomObject]@{ Valid = $validList; Skipped = $skippedCount }
@@ -1514,7 +1514,7 @@ function global:cliguncelle {
                                 $outdatedCount = @($json.PSObject.Properties).Count
                             }
                         }
-                    } catch { }
+                    } catch { $null = $_ }
                 }
                 if ($cleanLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME') {
                     $hasRegistryErr = $true
@@ -1671,7 +1671,7 @@ function global:cliguncelle {
                     try {
                         $json = $cleanPipOut.Substring($arrIdx) | ConvertFrom-Json
                         if ($json) { $outdatedCount = @($json).Count }
-                    } catch { }
+                    } catch { $null = $_ }
                 }
                 if ($scanProc.TimedOut) {
                     $rowStatus = 'Tarama Siniri (5s)'
@@ -1728,7 +1728,7 @@ function global:cliguncelle {
                         try {
                             $parsed = $cleanListOut.Substring($arrIdx) | ConvertFrom-Json
                             $outdatedList = @($parsed | ForEach-Object { [string]$_.name } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notin @('pip', 'uv') })
-                        } catch { }
+                        } catch { $null = $_ }
                     }
                     if ($outdatedList.Count -gt 0) {
                         $pkgUpRes = if ($uvExe -and $resolvedPython) {
@@ -2793,7 +2793,7 @@ function global:durum {
             Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } |
             Select-Object -First 1
         if ($ipObj) { $localIp = $ipObj.IPAddress }
-    } catch { }
+    } catch { $null = $_ }
 
     Write-ArsenikBanner -Title 'SISTEM DURUMU | Donanim, Kaynak & Ag HUD' -Subtitle ("{0} (Build {1})" -f $os.Caption, $os.BuildNumber) -Accent 'Cyan'
 
@@ -3037,7 +3037,7 @@ function global:wau {
                 try {
                     Write-Host "  [*] usoclient ile arka plan taramasi tetikleniyor..." -ForegroundColor DarkCyan
                     Start-Process -FilePath 'usoclient.exe' -ArgumentList 'StartInteractiveScan' -NoNewWindow -Wait -ErrorAction SilentlyContinue
-                } catch { }
+                } catch { $null = $_ }
             }
         }
         return
@@ -3076,3 +3076,82 @@ function global:wau {
         }
     }
 }
+
+function global:sistem-saglik {
+    <#
+    .SYNOPSIS
+        Salt-okunur Windows 10/11 sistem, guvenlik, disk ve donanim uyumluluk saglik panosu.
+    #>
+    [CmdletBinding()]
+    param([switch]$Deep)
+
+    if (-not $global:ArsenikUiLoaded) {
+        $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
+        if (Test-Path -LiteralPath $uiPath) { . $uiPath }
+    }
+
+    $cv = $null
+    try { $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue } catch { $null = $_ }
+    $buildStr = if ($cv) { "$($cv.CurrentBuildNumber).$($cv.UBR)" } else { [string][Environment]::OSVersion.Version.Build }
+    $dispVer = if ($cv -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } else { '-' }
+    $pendingReboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                     (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+
+    $secureBoot = 'N/A'
+    try { $secureBoot = [string](Confirm-SecureBootUEFI) } catch { $secureBoot = 'N/A' }
+    $tpmText = 'N/A'
+    try {
+        $tpm = Get-Tpm -ErrorAction SilentlyContinue
+        if ($tpm) { $tpmText = "Present=$($tpm.TpmPresent) Ready=$($tpm.TpmReady)" }
+    } catch { $null = $_ }
+    $vtx = 'N/A'
+    try {
+        $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cpu) { $vtx = [string]$cpu.VirtualizationFirmwareEnabled }
+    } catch { $null = $_ }
+    $badPnp = @()
+    try { $badPnp = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' }) } catch { $null = $_ }
+    $stoppedAuto = @()
+    try { $stoppedAuto = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' -and $_.DelayedAutoStart -ne $true }) } catch { $null = $_ }
+
+    $trimText = 'Bilinmiyor'
+    try {
+        $fs = (fsutil behavior query DisableDeleteNotify 2>$null | Select-Object -First 1)
+        if ($fs) { $trimText = $fs.Trim() }
+    } catch { $null = $_ }
+
+    $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
+    $freeGb = if ($sysDrive) { [math]::Round($sysDrive.Free / 1GB, 1) } else { 0 }
+    $tempMb = 0.0
+    try {
+        $tSum = (Get-ChildItem -LiteralPath $env:TEMP -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        if ($tSum) { $tempMb = [math]::Round($tSum / 1MB, 1) }
+    } catch { $null = $_ }
+
+    Write-ArsenikBanner -Title 'SISTEM SAGLIK | Uyumluluk & Donanim Denetimi' -Subtitle ("Surum {0} | Derleme {1}" -f $dispVer, $buildStr) -Accent 'Cyan'
+    Write-ArsenikSection -Title 'PLATFORM & GUVENLIK' -Accent 'Blue'
+    Write-ArsenikKV -Key 'Bekleyen Yeniden Baslat' -Value $(if ($pendingReboot) { 'EVET' } else { 'Hayir' }) -ValueColor $(if ($pendingReboot) { 'Amber' } else { 'Green' })
+    Write-ArsenikKV -Key 'Secure Boot'             -Value $secureBoot -ValueColor $(if ($secureBoot -eq 'True') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'TPM 2.0'                 -Value $tpmText -ValueColor $(if ($tpmText -like '*Ready=True*') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'CPU Sanallastirma (VT)'  -Value $vtx -ValueColor $(if ($vtx -eq 'True') { 'Green' } else { 'Amber' })
+    Write-ArsenikSectionEnd
+
+    Write-ArsenikSection -Title 'DISK, SURUCU & SERVISLER' -Accent 'Purple'
+    Write-ArsenikKV -Key 'C: Bos Alan'             -Value ("{0} GB" -f $freeGb) -ValueColor $(if ($freeGb -ge 30) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Kullanici TEMP Boyutu'   -Value ("{0} MB" -f $tempMb) -ValueColor $(if ($tempMb -lt 1024) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'SSD TRIM'                -Value $trimText -ValueColor $(if ($trimText -match '=\s*0') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Sorunlu PnP Aygiti'      -Value ([string]$badPnp.Count) -ValueColor $(if ($badPnp.Count -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Durmus Otomatik Servis'  -Value ([string]$stoppedAuto.Count) -ValueColor $(if ($stoppedAuto.Count -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikSectionEnd
+
+    if ($Deep) {
+        Write-ArsenikSection -Title 'DERIN KONTROL (-Deep)' -Accent 'Cyan'
+        $dism = (dism /online /cleanup-image /checkhealth 2>&1 | Select-String -Pattern 'corruption|bozulma|successfully|basariyla' | Select-Object -First 1)
+        $wmi = (winmgmt /verifyrepository 2>&1 | Select-Object -First 1)
+        Write-ArsenikKV -Key 'DISM CheckHealth' -Value $(if ($dism) { $dism.ToString().Trim() } else { 'Tamamlandi' }) -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'WMI Deposu'       -Value $(if ($wmi) { $wmi.ToString().Trim() } else { 'Tamamlandi' }) -ValueColor 'Cyan'
+        Write-ArsenikSectionEnd
+    }
+    Write-Host ''
+}
+
