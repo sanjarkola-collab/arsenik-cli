@@ -1376,12 +1376,13 @@ public static class ArsenikDeElevateTokenLauncher {
     }
 
     return [PSCustomObject]@{
-        ExitCode    = $exitCode
-        TimedOut    = $timedOut
-        Output      = $outText
-        Error       = $errText
-        CombinedLog = $combinedLog
-        Diagnostic  = $diag
+        ExitCode          = $exitCode
+        TimedOut          = $timedOut
+        Output            = $outText
+        Error             = $errText
+        CombinedLog       = $combinedLog
+        Diagnostic        = $diag
+        UsedExplorerToken = $usedExplorerToken
     }
 }
 
@@ -2139,7 +2140,17 @@ function global:cliguncelle {
     # 11. Optional PowerShell Modules (-IncludeModules; zero-network in DryRun)
     if ($IncludeModules -and (& $shouldRunTool @('modules', 'psmodules', 'powershell modules'))) {
         if ($isSimulation) {
-            $localModCount = @(Get-Module -ListAvailable -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name -Unique).Count
+            $modNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($mp in (($env:PSModulePath -split ';') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+                if ([System.IO.Directory]::Exists($mp)) {
+                    try {
+                        foreach ($dir in [System.IO.Directory]::EnumerateDirectories($mp)) {
+                            $null = $modNames.Add([System.IO.Path]::GetFileName($dir))
+                        }
+                    } catch { $null = $_ }
+                }
+            }
+            $localModCount = $modNames.Count
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'psmodules'
                 Status     = 'Guncel'

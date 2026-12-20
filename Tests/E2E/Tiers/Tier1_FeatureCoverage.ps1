@@ -1270,10 +1270,8 @@ Describe 'Feature 23: R1-Winget-DeElevation' -Tier 1 -Feature 'R1-Winget-DeEleva
                 $r = Invoke-ArsenikDeElevatedCliProcess -FilePath 'cmd.exe' -ArgumentList @('/c', 'echo', 'DE_ELEV_OK') -TimeoutSeconds 15
                 $w = Invoke-ArsenikDeElevatedCliProcess -FilePath 'whoami.exe' -ArgumentList @('/groups') -TimeoutSeconds 15
                 $isAdmin = Test-KaanProfileElevated -Quiet
-                $uacVal = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name 'EnableLUA' -ErrorAction SilentlyContinue).EnableLUA
-                $uacEnabled = ($null -eq $uacVal -or [int]$uacVal -ne 0)
                 $tokenOk = $true
-                if ($isAdmin -and $uacEnabled -and (Get-Process -Name 'explorer' -ErrorAction SilentlyContinue)) {
+                if ($isAdmin -and $w.UsedExplorerToken) {
                     $tokProbeCmd = 'Add-Type -TypeDefinition ''using System;using System.Runtime.InteropServices;using System.Security.Principal;public static class T{ [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr h,int c,out int v,int l,out int r); public static string Q(){ var i=WindowsIdentity.GetCurrent(); int e=0,t=0,r=0; GetTokenInformation(i.Token,18,out t,4,out r); GetTokenInformation(i.Token,20,out e,4,out r); return "ET="+t+" IE="+e; } }''; [T]::Q()'
                     $tokProbeEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($tokProbeCmd))
                     $psBin = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
