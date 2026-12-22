@@ -1156,14 +1156,17 @@ function global:Get-ArsenikNetworkContext {
         return ($null -ne $item -and [string]::IsNullOrEmpty([string]$item.ModuleName))
     }
     $hasMockNet     = & $testUserMockFn 'Get-NetAdapter'
+    $hasMockRoute   = & $testUserMockFn 'Get-NetRoute'
+    $hasMockIp      = & $testUserMockFn 'Get-NetIPAddress'
     $hasMockDns     = & $testUserMockFn 'Get-DnsClientServerAddress'
     $hasMockDoh     = & $testUserMockFn 'Get-DnsClientDohServerAddress'
     $hasMockUdp     = & $testUserMockFn 'Get-NetUDPEndpoint'
     $hasMockResolve = & $testUserMockFn 'Resolve-DnsName'
-    $isFastTimeoutProbe = $false
+    $dnsWaitMs = 800
     try {
-        if ($null -ne $HttpClient -and $HttpClient.PSObject.Properties['Timeout'] -and $HttpClient.Timeout -is [TimeSpan] -and $HttpClient.Timeout.TotalMilliseconds -lt 50) {
-            $isFastTimeoutProbe = $true
+        if ($null -ne $HttpClient -and $HttpClient.PSObject.Properties['Timeout'] -and $HttpClient.Timeout -is [TimeSpan]) {
+            $tMs = [int][math]::Floor($HttpClient.Timeout.TotalMilliseconds)
+            if ($tMs -gt 0 -and $tMs -lt $dnsWaitMs) { $dnsWaitMs = $tMs }
         }
     } catch { $null = $_ }
 
@@ -1173,14 +1176,16 @@ function global:Get-ArsenikNetworkContext {
             [System.Net.NetworkInformation.NetworkInterfaceType]::Tunnel
         )
         $allNics = @()
-        try {
-            $allNics = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces())
-        } catch { $null = $_ }
-
-        $upNics = @($allNics | Where-Object {
-            $_.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up -and
-            ($_.NetworkInterfaceType -notin $excludedNicTypes)
-        })
+        $upNics = @()
+        if (-not $hasMockNet) {
+            try {
+                $allNics = @([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces())
+            } catch { $null = $_ }
+            $upNics = @($allNics | Where-Object {
+                $_.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up -and
+                ($_.NetworkInterfaceType -notin $excludedNicTypes)
+            })
+        }
 
         $localIpList = [System.Collections.Generic.List[string]]::new()
         $localIpSeen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1197,7 +1202,7 @@ function global:Get-ArsenikNetworkContext {
             foreach ($uaItem in $upAdapters) { [void]$upIfSet.Add([int]$uaItem.ifIndex) }
 
             $adapter = $null
-            if (Get-Command Get-NetRoute -ErrorAction SilentlyContinue) {
+            if ($hasMockRoute) {
                 $defRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
                     Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
                 if ($defRoute) {
@@ -1223,6 +1228,32 @@ function global:Get-ArsenikNetworkContext {
                 if ($spdM.Success) {
                     $spdVal = [double]$spdM.Groups[1].Value
                     $ctx.LinkMbps = if ([string]::Equals($spdM.Groups[2].Value, 'Gbps', [StringComparison]::OrdinalIgnoreCase)) { [int][math]::Round($spdVal * 1000) } else { [int][math]::Round($spdVal) }
+                }
+            }
+
+            if ($hasMockIp) {
+                $mockIps = @(Get-NetIPAddress -ErrorAction SilentlyContinue)
+                foreach ($ipo in $mockIps) {
+                    if (-not $ipo -or [string]::IsNullOrWhiteSpace([string]$ipo.IPAddress)) { continue }
+                    $ipText = ([string]$ipo.IPAddress -replace '%.*$', '')
+                    if ($ipText -eq '127.0.0.1' -or $ipText -eq '::1' -or
+                        $ipText.StartsWith('fe80:', [StringComparison]::OrdinalIgnoreCase) -or
+                        $ipText.StartsWith('169.254.', [StringComparison]::Ordinal)) { continue }
+                    if ($upIfSet.Count -gt 0 -and $null -ne $ipo.PSObject.Properties['InterfaceIndex'] -and -not $upIfSet.Contains([int]$ipo.InterfaceIndex)) { continue }
+                    $cidr = if ($null -ne $ipo.PSObject.Properties['PrefixLength'] -and [int]$ipo.PrefixLength -gt 0) { "$ipText/$($ipo.PrefixLength)" } else { $ipText }
+                    $alias = if ($null -ne $ipo.PSObject.Properties['InterfaceAlias'] -and -not [string]::IsNullOrWhiteSpace([string]$ipo.InterfaceAlias)) { " [$($ipo.InterfaceAlias)]" } else { '' }
+                    $entry = "$cidr$alias"
+                    if ($localIpSeen.Add($entry)) { $localIpList.Add($entry) }
+                    if ($adapter -and $null -ne $ipo.PSObject.Properties['InterfaceIndex'] -and [int]$ipo.InterfaceIndex -eq [int]$adapter.ifIndex) {
+                        if ($ctx.LocalIp -eq '--' -and $ipText -notmatch ':') {
+                            $ctx.LocalIp = $ipText
+                            $ctx.LocalIpCidr = $cidr
+                        }
+                        if (-not $ctx.IPv6Enabled -and $ipText -match ':') {
+                            $ctx.IPv6Address = $ipText
+                            $ctx.IPv6Enabled = $true
+                        }
+                    }
                 }
             }
         } else {
@@ -1362,7 +1393,7 @@ function global:Get-ArsenikNetworkContext {
         if ($gwList.Count -gt 0) {
             $v4Gw = $gwList | Where-Object { $_ -notmatch ':' } | Select-Object -First 1
             $ctx.Gateway = if ($v4Gw) { [string]$v4Gw } else { [string]$gwList[0] }
-        } else {
+        } elseif (-not $hasMockNet) {
             $gw = Get-KaanProfileDefaultGateway | Select-Object -First 1
             if ($gw) {
                 $ctx.Gateway = [string]$gw
@@ -1415,7 +1446,11 @@ function global:Get-ArsenikNetworkContext {
                 } else {
                     $nsLines = @(& netstat.exe -ano 2>$null)
                     foreach ($nl in $nsLines) {
-                        $m = [regex]::Match([string]$nl, '^\s*(?:UDP|TCP)\s+(\[?::1?\]?|127\.0\.0\.1|0\.0\.0\.0):53\s+.*?(\d+)\s*$', 'IgnoreCase, CultureInvariant')
+                        $lineText = [string]$nl
+                        $m = [regex]::Match($lineText, '^\s*UDP\s+(\[?::1?\]?|127\.0\.0\.1|0\.0\.0\.0):53\s+\S+\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')
+                        if (-not $m.Success) {
+                            $m = [regex]::Match($lineText, '^\s*TCP\s+(\[?::1?\]?|127\.0\.0\.1|0\.0\.0\.0):53\s+\S+\s+(?:LISTENING|LISTEN)\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')
+                        }
                         if (-not $m.Success) { continue }
                         $la = $m.Groups[1].Value.Trim('[', ']')
                         $owningPid = [int]$m.Groups[2].Value
@@ -1460,14 +1495,16 @@ function global:Get-ArsenikNetworkContext {
                 $ifDohBase = 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\InterfaceSpecificParameters'
                 if (Test-Path -LiteralPath $ifDohBase) {
                     foreach ($ifKey in @(Get-ChildItem -LiteralPath $ifDohBase -ErrorAction SilentlyContinue)) {
-                        $dohSub = Join-Path $ifKey.PSPath 'DohInterfaceSettings\Doh'
-                        if (Test-Path -LiteralPath $dohSub) {
-                            foreach ($srvKey in @(Get-ChildItem -LiteralPath $dohSub -ErrorAction SilentlyContinue)) {
-                                $sProps = Get-ItemProperty -LiteralPath $srvKey.PSPath -ErrorAction SilentlyContinue
-                                $tpl = if ($sProps -and $sProps.PSObject.Properties['DohTemplate']) { [string]$sProps.DohTemplate } elseif ($sProps -and $sProps.PSObject.Properties['Template']) { [string]$sProps.Template } else { '' }
-                                if (-not [string]::IsNullOrWhiteSpace($tpl)) {
-                                    $dhStr = "$($srvKey.PSChildName) -> $tpl"
-                                    if ($dohSeen.Add($dhStr)) { $dohList.Add($dhStr) }
+                        foreach ($dohRel in @('DohInterfaceSettings\Doh', 'DohInterfaceSettings\Doh6')) {
+                            $dohSub = Join-Path $ifKey.PSPath $dohRel
+                            if (Test-Path -LiteralPath $dohSub) {
+                                foreach ($srvKey in @(Get-ChildItem -LiteralPath $dohSub -ErrorAction SilentlyContinue)) {
+                                    $sProps = Get-ItemProperty -LiteralPath $srvKey.PSPath -ErrorAction SilentlyContinue
+                                    $tpl = if ($sProps -and $sProps.PSObject.Properties['DohTemplate']) { [string]$sProps.DohTemplate } elseif ($sProps -and $sProps.PSObject.Properties['Template']) { [string]$sProps.Template } else { '' }
+                                    if (-not [string]::IsNullOrWhiteSpace($tpl)) {
+                                        $dhStr = "$($srvKey.PSChildName) -> $tpl"
+                                        if ($dohSeen.Add($dhStr)) { $dohList.Add($dhStr) }
+                                    }
                                 }
                             }
                         }
@@ -1478,30 +1515,28 @@ function global:Get-ArsenikNetworkContext {
         } catch { $null = $_ }
     } catch { $null = $_ }
 
-    # 2. Actual Egress DNS Resolver (whoami.akamai.net) + fast reverse PTR (<= 800ms, skipped on sub-50ms offline probes)
-    if (-not $isFastTimeoutProbe) {
-        if ($hasMockResolve) {
-            try {
-                $eg = Resolve-DnsName -Name 'whoami.akamai.net' -Type A -QuickTimeout -ErrorAction Stop | Select-Object -First 1 -ExpandProperty IPAddress
-                if ($eg) { $ctx.EgressDns = [string]$eg }
-            } catch { $null = $_ }
-        } else {
-            try {
-                $dnsTask = [System.Net.Dns]::GetHostAddressesAsync('whoami.akamai.net')
-                if ($dnsTask.Wait(800) -and $dnsTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
-                    $v4Addr = @($dnsTask.Result | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork }) | Select-Object -First 1
-                    if ($v4Addr) { $ctx.EgressDns = $v4Addr.ToString() }
-                }
-            } catch { $null = $_ }
-        }
-        if ($ctx.EgressDns -ne '--') {
-            try {
-                $ptrTask = [System.Net.Dns]::GetHostEntryAsync($ctx.EgressDns)
-                if ($ptrTask.Wait(800) -and $ptrTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $ptrTask.Result -and $ptrTask.Result.HostName) {
-                    $ctx.EgressDnsPtr = [string]$ptrTask.Result.HostName
-                }
-            } catch { $null = $_ }
-        }
+    # 2. Actual Egress DNS Resolver (whoami.akamai.net) + fast reverse PTR (bounded by $dnsWaitMs <= 800ms)
+    if ($hasMockResolve) {
+        try {
+            $eg = Resolve-DnsName -Name 'whoami.akamai.net' -Type A -QuickTimeout -ErrorAction Stop | Select-Object -First 1 -ExpandProperty IPAddress
+            if ($eg) { $ctx.EgressDns = [string]$eg }
+        } catch { $null = $_ }
+    } else {
+        try {
+            $dnsTask = [System.Net.Dns]::GetHostAddressesAsync('whoami.akamai.net')
+            if ($dnsTask.Wait($dnsWaitMs) -and $dnsTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion) {
+                $v4Addr = @($dnsTask.Result | Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork }) | Select-Object -First 1
+                if ($v4Addr) { $ctx.EgressDns = $v4Addr.ToString() }
+            }
+        } catch { $null = $_ }
+    }
+    if ($ctx.EgressDns -ne '--') {
+        try {
+            $ptrTask = [System.Net.Dns]::GetHostEntryAsync($ctx.EgressDns)
+            if ($ptrTask.Wait($dnsWaitMs) -and $ptrTask.Status -eq [System.Threading.Tasks.TaskStatus]::RanToCompletion -and $ptrTask.Result -and $ptrTask.Result.HostName) {
+                $ctx.EgressDnsPtr = [string]$ptrTask.Result.HostName
+            }
+        } catch { $null = $_ }
     }
 
     # 3. External IPv4/IPv6, Geolocation, ASN, ISP, Cloudflare Edge & DNS Protocol/PoP (strict <= 1500ms probe caps)

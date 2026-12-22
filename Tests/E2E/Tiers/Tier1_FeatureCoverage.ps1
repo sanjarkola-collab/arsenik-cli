@@ -1755,6 +1755,43 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'FAST_OK:True'
     }
+
+    It 'F26.5: Get-ArsenikNetworkContext honors mocked Get-NetAdapter and Get-NetIPAddress without leaking host NICs' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { $null = $_ }
+            $mockClient = [pscustomobject]@{}
+            $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
+                param($req, $tok)
+                $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.Http.HttpStatusCode]::ServiceUnavailable)
+                return [System.Threading.Tasks.Task]::FromResult($resp)
+            }
+
+            function global:Get-NetAdapter {
+                return @([pscustomobject]@{ Name = 'MockEth0'; InterfaceDescription = 'Intel Mock NIC'; Status = 'Up'; Virtual = $false; ifIndex = 42; MediaType = '802.3'; LinkSpeed = '2.5 Gbps' })
+            }
+            function global:Get-NetIPAddress {
+                return @([pscustomobject]@{ InterfaceIndex = 42; InterfaceAlias = 'MockEth0'; IPAddress = '10.42.0.9'; PrefixLength = 24 })
+            }
+            function global:Get-DnsClientServerAddress {
+                return @([pscustomobject]@{ InterfaceIndex = 42; InterfaceAlias = 'MockEth0'; ServerAddresses = @('1.1.1.1') })
+            }
+            function global:Get-DnsClientDohServerAddress { return @() }
+            function global:Resolve-DnsName { return $null }
+
+            $ctx = Get-ArsenikNetworkContext -HttpClient $mockClient
+            Write-Output ('ADAPTER:' + $ctx.AdapterName + '|' + $ctx.LinkMbps)
+            Write-Output ('IP:' + $ctx.LocalIp + '|' + $ctx.LocalIpCidr)
+            Write-Output ('ALLIPS:' + ($ctx.AllLocalIps -join ';'))
+            Write-Output ('GWCOUNT:' + @($ctx.AllGateways).Count)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ADAPTER:MockEth0\|2500'
+        Assert-Match -Actual $result.StdOut -Pattern 'IP:10\.42\.0\.9\|10\.42\.0\.9/24'
+        Assert-Match -Actual $result.StdOut -Pattern '(?m)^ALLIPS:10\.42\.0\.9/24 \[MockEth0\]\r?$'
+        Assert-Match -Actual $result.StdOut -Pattern 'GWCOUNT:0'
+    }
 }
 
 # Feature 27: R5-Modern-Helpers & R4-Guncelle-Full & PingZero-Jitter

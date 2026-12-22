@@ -27,7 +27,7 @@ Aynı zamanda [`KaanUtil`](https://github.com/sanjarkola-collab/KaanUtil) projes
   - Yönetici oturumunda kullanıcı kapsamlı (`USER/PORTABLE`) WinGet paketleri için `explorer.exe` birincil token klonlama (`CreateProcessWithTokenW`) + SAFER yedekli gerçek de-elevation (`0x8A15007D` / `-1978335107` çözümü).
   - `guncelle-full` ile onaysız 4 katmanlı tam güncelleme (WinGet + CLI araçları + PowerShell Modülleri + PnP Sürücüler + Defender/WAU + Arsenik CLI Git eşitlemesi).
   - `cliguncelle` / `cli-guncelle` için `-Tool`, `-Exclude`, `-IncludePipPackages`, `-IncludeModules` filtreleri, kümeleme ve zaman aşımı/hata ikili arama (`bisect`) izolasyonu.
-- **Dual-Engine E2E & Adversarial Doğrulama:** Windows PowerShell 5.1 ve PowerShell 7+ üzerinde **177 testlik Dual-Engine E2E paketi** (Tier 1, 2, 3), **7 testlik Adversarial M1 paketi**, soğuk başlatma SLA ölçümü ve PSScriptAnalyzer güvenlik kapısı.
+- **Dual-Engine E2E & Adversarial Doğrulama:** Windows PowerShell 5.1 ve PowerShell 7+ üzerinde **178 testlik Dual-Engine E2E paketi** (Tier 1, 2, 3), **7 testlik Adversarial M1 paketi**, soğuk başlatma SLA ölçümü ve PSScriptAnalyzer güvenlik kapısı.
 
 ---
 
@@ -140,7 +140,7 @@ flowchart LR
 # Soğuk başlatma SLA ölçümü (< 200 ms SLA, < 100 ms hedef)
 & .\Tests\Benchmark_M1_ColdStartup.ps1 -Iterations 5
 
-# Dual-Engine E2E paketi (PS 5.1 + PS 7+, Tier 1-3: 177 test x 2 motor)
+# Dual-Engine E2E paketi (PS 5.1 + PS 7+, Tier 1-3: 178 test x 2 motor)
 & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2,3 -Engine Both
 ```
 
