@@ -131,12 +131,21 @@ if ($normalizedTiers -contains 4) {
 $swGlobal.Stop()
 $allResults = Get-TestResults
 
-# Apply Feature filter if specified
-if ($Feature.Count -gt 0) {
+# Apply Feature filter if specified (normalize comma-separated values from -Engine Both child delegation)
+$normalizedFeatures = @(
+    foreach ($feat in $Feature) {
+        if ($feat -is [string] -and $feat.Contains(',')) {
+            $feat -split ',' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        } elseif (-not [string]::IsNullOrWhiteSpace([string]$feat)) {
+            ([string]$feat).Trim()
+        }
+    }
+)
+if ($normalizedFeatures.Count -gt 0) {
     $filteredResults = @($allResults | Where-Object {
         $item = $_
         $matched = $false
-        foreach ($f in $Feature) {
+        foreach ($f in $normalizedFeatures) {
             if ($item.Feature -like "*$f*" -or $item.Suite -like "*$f*") { $matched = $true; break }
         }
         $matched

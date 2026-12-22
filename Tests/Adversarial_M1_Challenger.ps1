@@ -250,7 +250,7 @@ try {
     Set-Location -LiteralPath (Split-Path -Parent $gitSubDir)
     try {
         $res = Get-ArsenikGitBranch
-        if ($res -ne $null) { $gitErrors += "Expected null for 0-byte HEAD, got: $res" }
+        if ($null -ne $res) { $gitErrors += "Expected null for 0-byte HEAD, got: $res" }
         if ($global:LASTEXITCODE -ne 0) { $gitErrors += "Get-ArsenikGitBranch clobbered LASTEXITCODE on 0-byte HEAD to $global:LASTEXITCODE" }
     } catch {
         $gitSurvives = $false

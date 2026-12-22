@@ -910,6 +910,7 @@ function global:guncelle-full {
 #  CLI PROCESS RUNNER & DIAGNOSTICS HELPER
 # ==============================================================================
 function global:Invoke-ArsenikCliProcess {
+    [CmdletBinding()]
     param(
         [string]$FilePath,
         [string[]]$ArgumentList,
