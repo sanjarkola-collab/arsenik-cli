@@ -9,12 +9,28 @@ $profilePath = Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'
 $ps7DocCand = Join-Path ([System.Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Microsoft.PowerShell_profile.ps1'
 $ps7ProfilePath = if (Test-Path -LiteralPath $ps7DocCand) { $ps7DocCand } else { Join-Path $projectRoot 'ps7\Microsoft.PowerShell_profile.ps1' }
 
+function Get-ArsenikSubsystemFiles {
+    param([string]$Name)
+    $facade = Join-Path $subsystemsDir ($Name + '.ps1')
+    $dir = Join-Path $subsystemsDir $Name
+    $list = @($facade)
+    if (Test-Path -LiteralPath $dir -PathType Container) {
+        $list += @(Get-ChildItem -LiteralPath $dir -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+    }
+    return $list
+}
+
+function Get-ArsenikSubsystemSource {
+    param([string]$Name)
+    return ((Get-ArsenikSubsystemFiles -Name $Name | ForEach-Object { [System.IO.File]::ReadAllText($_, [System.Text.Encoding]::UTF8) }) -join [Environment]::NewLine)
+}
+
 # ------------------------------------------------------------------------------
 # Feature 1: R1-Dual-Compat-Matrix
 # ------------------------------------------------------------------------------
 Describe 'Feature 1: R1-Dual-Compat-Matrix' -Tier 1 -Feature 'R1-Dual-Compat-Matrix' {
     It 'F1.1: Root profile and all subsystems parse with 0 errors via AST Parser' {
-        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' | ForEach-Object { $_.FullName })
+        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
         foreach ($file in $files) {
             $errors = Test-ScriptSyntax -Path $file
             Assert-Equal -Actual $errors.Count -Expected 0 -Message ('File {0} had {1} parse error(s): {2}' -f (Split-Path -Leaf $file), $errors.Count, (($errors | ForEach-Object { $_.Message }) -join '; '))
@@ -22,7 +38,7 @@ Describe 'Feature 1: R1-Dual-Compat-Matrix' -Tier 1 -Feature 'R1-Dual-Compat-Mat
     }
 
     It 'F1.2: No ternary operator (? :) syntax exists in any .ps1 file' {
-        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' | ForEach-Object { $_.FullName })
+        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
         foreach ($file in $files) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
             $ternaries = $ast.FindAll({
@@ -34,7 +50,7 @@ Describe 'Feature 1: R1-Dual-Compat-Matrix' -Tier 1 -Feature 'R1-Dual-Compat-Mat
     }
 
     It 'F1.3: No null-coalescing (?? or ??=) operators exist in any .ps1 file' {
-        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' | ForEach-Object { $_.FullName })
+        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
         foreach ($file in $files) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
             $coalesce = $ast.FindAll({
@@ -46,7 +62,7 @@ Describe 'Feature 1: R1-Dual-Compat-Matrix' -Tier 1 -Feature 'R1-Dual-Compat-Mat
     }
 
     It 'F1.4: No pipeline chaining operators (&& or ||) exist in any .ps1 file' {
-        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' | ForEach-Object { $_.FullName })
+        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
         foreach ($file in $files) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
             $pipelineChains = $ast.FindAll({
@@ -57,7 +73,7 @@ Describe 'Feature 1: R1-Dual-Compat-Matrix' -Tier 1 -Feature 'R1-Dual-Compat-Mat
     }
 
     It 'F1.5: No raw `e ANSI escapes exist in any .ps1 file (must use [char]0x1b or [char]27)' {
-        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' | ForEach-Object { $_.FullName })
+        $files = @($profilePath) + @(Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
         foreach ($file in $files) {
             $content = [System.IO.File]::ReadAllText($file, [System.Text.Encoding]::UTF8)
             $hasRawE = $content -match '`e\[' -or $content -match '"[^"]*`e[^"]*"'
@@ -252,7 +268,7 @@ Describe 'Feature 4: R5-Lazy-Load-Hardening' -Tier 1 -Feature 'R5-Lazy-Load-Hard
     It 'F4.4: Subsystem command stubs exist for all 6 functional subsystems' {
         $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
-            $cmds = @('which', 'durum', 'hiz-capraz', 'dpi', 'yardim', 'ai')
+            $cmds = @('which', 'durum', 'hiz-capraz', 'dpi', 'yardim', 'arsenik-eklenti')
             $found = 0
             foreach ($c in $cmds) {
                 if (Get-Command -Name $c -ErrorAction SilentlyContinue) { $found++ }
@@ -434,7 +450,7 @@ Describe 'Feature 7: R5-PS7-Profile-Sync' -Tier 1 -Feature 'R5-PS7-Profile-Sync'
 # ------------------------------------------------------------------------------
 Describe 'Feature 8: R3-Bufferbloat-Priority1' -Tier 1 -Feature 'R3-Bufferbloat-Priority1' {
     It 'F8.1: hiz-capraz function is defined in subsystems\network.ps1' {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $subsystemsDir 'network.ps1'), [ref]$null, [ref]$null)
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput((Get-ArsenikSubsystemSource -Name 'network'), [ref]$null, [ref]$null)
         $fn = $ast.FindAll({
             $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -like '*hiz-capraz*'
         }, $true)
@@ -442,7 +458,7 @@ Describe 'Feature 8: R3-Bufferbloat-Priority1' -Tier 1 -Feature 'R3-Bufferbloat-
     }
 
     It 'F8.2: hiz-capraz sequence specifies Waveform Bufferbloat as Step [1/5]' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $step1Waveform = ($content -match '\[1/5\]\s*(Waveform\s*Bufferbloat|Bufferbloat)')
         Assert-True -Actual $step1Waveform -Message 'hiz-capraz must designate Waveform Bufferbloat as Step [1/5]'
     }
@@ -458,7 +474,7 @@ Describe 'Feature 8: R3-Bufferbloat-Priority1' -Tier 1 -Feature 'R3-Bufferbloat-
     }
 
     It 'F8.4: Bufferbloat test runs before Ookla Speedtest in hiz-capraz execution flow' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $wfIdx = $content.IndexOf('Waveform')
         $ooklaIdx = $content.IndexOf('Ookla')
         if ($wfIdx -ge 0 -and $ooklaIdx -ge 0) {
@@ -467,7 +483,7 @@ Describe 'Feature 8: R3-Bufferbloat-Priority1' -Tier 1 -Feature 'R3-Bufferbloat-
     }
 
     It 'F8.5: hiz-capraz defines all 5 planned cross-diagnostic engine steps' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $has5Steps = ($content -match '\[1/5\]' -and $content -match '\[2/5\]' -and $content -match '\[3/5\]' -and $content -match '\[4/5\]' -and $content -match '\[5/5\]')
         Assert-True -Actual $has5Steps -Message 'hiz-capraz must contain 5 structured steps'
     }
@@ -610,7 +626,7 @@ Describe 'Feature 11: R3-Bufferbloat-DualEngine' -Tier 1 -Feature 'R3-Bufferbloa
     }
 
     It 'F11.3: Secondary validation logic compares Ookla IQM with Cloudflare loaded latency' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $hasComparison = ($content -match 'iqm' -or $content -match 'download\.latency' -or $content -match 'Ookla')
         Assert-True -Actual $hasComparison -Message 'network.ps1 must integrate Ookla loaded latency verification'
     }
@@ -646,7 +662,7 @@ Describe 'Feature 11: R3-Bufferbloat-DualEngine' -Tier 1 -Feature 'R3-Bufferbloa
 # ------------------------------------------------------------------------------
 Describe 'Feature 12: R3-Bufferbloat-Fallback' -Tier 1 -Feature 'R3-Bufferbloat-Fallback' {
     It 'F12.1: Invoke-KaanProfileCloudflareSpeed returns RateLimited = true on HTTP 429' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $handles429 = ($content -match '429' -or $content -match 'RateLimit' -or $content -match 'TooManyRequests')
         Assert-True -Actual $handles429 -Message 'network.ps1 must explicitly handle HTTP 429 rate limit'
     }
@@ -687,13 +703,13 @@ Describe 'Feature 12: R3-Bufferbloat-Fallback' -Tier 1 -Feature 'R3-Bufferbloat-
     }
 
     It 'F12.4: Socket timeout returns safe default object with status indication' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $hasTimeoutHandling = ($content -match 'Timeout' -or $content -match 'TimeoutException')
         Assert-True -Actual $hasTimeoutHandling -Message 'network.ps1 must include socket/request timeout handling'
     }
 
     It 'F12.5: hiz-capraz continues to next diagnostic step if one engine fails' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'network'
         $hasResilientCatch = ($content -match 'catch\s*\{' -and ($content -match 'Write-Warning' -or $content -match 'Write-Host'))
         Assert-True -Actual $hasResilientCatch -Message 'hiz-capraz steps must be isolated with try/catch to prevent cascading failures'
     }
@@ -704,7 +720,7 @@ Describe 'Feature 12: R3-Bufferbloat-Fallback' -Tier 1 -Feature 'R3-Bufferbloat-
 # ------------------------------------------------------------------------------
 Describe 'Feature 13: R4-Driver-Update-PnPUtil' -Tier 1 -Feature 'R4-Driver-Update-PnPUtil' {
     It 'F13.1: driverguncelle function is defined in subsystems\system.ps1' {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $subsystemsDir 'system.ps1'), [ref]$null, [ref]$null)
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput((Get-ArsenikSubsystemSource -Name 'system'), [ref]$null, [ref]$null)
         $fn = $ast.FindAll({
             $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -like '*driverguncelle*'
         }, $true)
@@ -843,13 +859,13 @@ Describe 'Feature 15: R4-Hardware-Admin-Check' -Tier 1 -Feature 'R4-Hardware-Adm
     }
 
     It 'F15.4: Elevation check is implemented via WindowsPrincipal or Test-KaanProfileElevated' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $hasElevCheck = ($content -match 'WindowsBuiltInRole' -or $content -match 'Test-KaanProfileElevated' -or $content -match 'IsInRole')
         Assert-True -Actual $hasElevCheck -Message 'system.ps1 must verify administrative privileges'
     }
 
     It 'F15.5: Informational message recommends running with yukselt or sudo' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $hasYukseltAdvice = ($content -match 'yukselt' -or $content -match 'sudo' -or $content -match 'Yonetici')
         Assert-True -Actual $hasYukseltAdvice -Message 'system.ps1 should recommend yukselt for privilege elevation'
     }
@@ -860,7 +876,7 @@ Describe 'Feature 15: R4-Hardware-Admin-Check' -Tier 1 -Feature 'R4-Hardware-Adm
 # ------------------------------------------------------------------------------
 Describe 'Feature 16: R4-OS-Update-COM' -Tier 1 -Feature 'R4-OS-Update-COM' {
     It 'F16.1: wau function is defined in subsystems\system.ps1' {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $subsystemsDir 'system.ps1'), [ref]$null, [ref]$null)
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput((Get-ArsenikSubsystemSource -Name 'system'), [ref]$null, [ref]$null)
         $fn = $ast.FindAll({
             $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -like '*wau*'
         }, $true)
@@ -868,7 +884,7 @@ Describe 'Feature 16: R4-OS-Update-COM' -Tier 1 -Feature 'R4-OS-Update-COM' {
     }
 
     It 'F16.2: wau references Microsoft.Update.Session COM API or USOClient' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $hasComOrUso = ($content -match 'Microsoft\.Update\.Session' -or $content -match 'usoclient' -or $content -match 'WindowsUpdate')
         Assert-True -Actual $hasComOrUso -Message 'wau must reference Microsoft.Update.Session COM or USOClient'
     }
@@ -884,7 +900,7 @@ Describe 'Feature 16: R4-OS-Update-COM' -Tier 1 -Feature 'R4-OS-Update-COM' {
     }
 
     It 'F16.4: guncelle -Full coordinates Windows Update checking' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $hasWauInFull = ($content -match 'wau' -or $content -match 'Update-MpSignature' -or $content -match 'Full')
         Assert-True -Actual $hasWauInFull -Message 'guncelle -Full must coordinate Windows updates'
     }
@@ -909,19 +925,19 @@ Describe 'Feature 16: R4-OS-Update-COM' -Tier 1 -Feature 'R4-OS-Update-COM' {
 # ------------------------------------------------------------------------------
 Describe 'Feature 17: R4-Software-Managers' -Tier 1 -Feature 'R4-Software-Managers' {
     It 'F17.1: guncelle checks Get-Command winget before executing winget' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $checksWinget = ($content -match 'Get-Command\s+winget' -or $content -match 'winget\.exe')
         Assert-True -Actual $checksWinget -Message 'guncelle must verify winget presence'
     }
 
     It 'F17.2: guncelle -Full checks Get-Command choco before executing choco' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $checksChoco = ($content -match 'Get-Command.*choco' -or $content -match 'choco')
         Assert-True -Actual $checksChoco -Message 'guncelle -Full must verify choco presence'
     }
 
     It 'F17.3: guncelle -Full checks Get-Command scoop before executing scoop' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $checksScoop = ($content -match 'Get-Command.*scoop' -or $content -match 'scoop')
         Assert-True -Actual $checksScoop -Message 'guncelle -Full must verify scoop presence'
     }
@@ -958,33 +974,37 @@ Describe 'Feature 17: R4-Software-Managers' -Tier 1 -Feature 'R4-Software-Manage
 # ------------------------------------------------------------------------------
 Describe 'Feature 18: R4-Mojibake-Fix' -Tier 1 -Feature 'R4-Mojibake-Fix' {
     It 'F18.1: No corrupt mojibake sequences (e.g. taranÄ±yor) in system.ps1' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         Assert-False -Actual ($content -match 'taranÄ±yor') -Message 'Corrupted sequence taranÄ±yor found in system.ps1'
     }
 
     It 'F18.2: No double-encoded UTF-8 characters (Ã¼, Ã§, Ã¶, ÄŸ, ÅŸ) in system.ps1' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $hasDoubleUtf8 = ($content -match 'Ã¼' -or $content -match 'Ã§' -or $content -match 'Ã¶' -or $content -match 'ÄŸ' -or $content -match 'ÅŸ')
         Assert-False -Actual $hasDoubleUtf8 -Message 'Double-encoded UTF-8 sequences found in system.ps1'
     }
 
     It 'F18.3: Turkish characters in string literals parse properly with UTF-8' {
-        $content = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'system.ps1'), [System.Text.Encoding]::UTF8)
+        $content = Get-ArsenikSubsystemSource -Name 'system'
         $hasTurkish = ($content -match 'güncelle' -or $content -match 'taranıyor' -or $content -match 'yönetici')
         Assert-True -Actual $hasTurkish -Message 'Valid Turkish characters must be properly represented in system.ps1'
     }
 
     It 'F18.4: system.ps1 file encoding is clean UTF-8 without byte corruption' {
-        $bytes = [System.IO.File]::ReadAllBytes((Join-Path $subsystemsDir 'system.ps1'))
-        # Ensure no invalid UTF-8 byte sequences
         $enc = [System.Text.UTF8Encoding]::new($false, $true)
-        $decoded = $enc.GetString($bytes)
-        Assert-True -Actual ($decoded.Length -gt 0)
+        foreach ($sf in (Get-ArsenikSubsystemFiles -Name 'system')) {
+            $bytes = [System.IO.File]::ReadAllBytes($sf)
+            # Ensure no invalid UTF-8 byte sequences
+            $decoded = $enc.GetString($bytes)
+            Assert-True -Actual ($decoded.Length -gt 0) -Message ("Empty or invalid UTF-8: $sf")
+        }
     }
 
     It 'F18.5: AST Parser reports 0 syntax or encoding errors on system.ps1' {
-        $errors = Test-ScriptSyntax -Path (Join-Path $subsystemsDir 'system.ps1')
-        Assert-Equal -Actual $errors.Count -Expected 0
+        foreach ($sf in (Get-ArsenikSubsystemFiles -Name 'system')) {
+            $errors = Test-ScriptSyntax -Path $sf
+            Assert-Equal -Actual $errors.Count -Expected 0 -Message ("AST error in $sf")
+        }
     }
 }
 
@@ -1061,10 +1081,10 @@ Describe 'Feature 20: R5-Subsystem-Hardening' -Tier 1 -Feature 'R5-Subsystem-Har
         Assert-Match -Actual $result.StdOut -Pattern 'UI_LOADED'
     }
 
-    It 'F20.4: tools.ps1 can be dot-sourced in an isolated session and run freellm help without errors' {
+    It 'F20.4: tools.ps1 can be dot-sourced in an isolated session and run arsenik-eklenti help without errors' {
         $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\subsystems\tools.ps1"
-            $null = freellm help
+            $null = arsenik-eklenti help
             if ($error.Count -gt 0) { throw $error[0].Exception.Message }
             Write-Output 'TOOLS_LOADED'
         }
@@ -1077,6 +1097,55 @@ Describe 'Feature 20: R5-Subsystem-Hardening' -Tier 1 -Feature 'R5-Subsystem-Har
         $toolsContent = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'tools.ps1'), [System.Text.Encoding]::UTF8)
         $hasTryCatch = ($coreContent -match 'try\s*\{' -and $coreContent -match 'catch\s*\{' -and $toolsContent -match 'try\s*\{' -and $toolsContent -match 'catch\s*\{')
         Assert-True -Actual $hasTryCatch -Message 'core.ps1 and tools.ps1 must use try/catch blocks around external system commands'
+    }
+
+    It 'F20.6: Core tracked scripts contain no personal freellm/ytd/ytmp3/localhost:3001 dependencies' {
+        $coreFiles = @(
+            (Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'),
+            (Join-Path $projectRoot 'subsystems\core.ps1'),
+            (Join-Path $projectRoot 'subsystems\help.ps1'),
+            (Join-Path $projectRoot 'subsystems\tools.ps1')
+        ) + @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'subsystems') -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
+        $badPattern = 'localhost:3001|multi_provider_failover_mcp\.js|\bfreellm\b|\bytd\b|\bytmp3\b'
+        $hits = @()
+        foreach ($cf in $coreFiles | Select-Object -Unique) {
+            $txt = [System.IO.File]::ReadAllText($cf, [System.Text.Encoding]::UTF8)
+            if ([regex]::IsMatch($txt, $badPattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
+                $hits += (Split-Path -Leaf $cf)
+            }
+        }
+        Assert-Equal -Actual $hits.Count -Expected 0 -Message ("Personal dependencies remain in: " + ($hits -join ', '))
+    }
+
+    It 'F20.7: Install-ArsenikProfile.ps1 enforces fail-closed SHA-256 and -Version parameter' {
+        $instPath = Join-Path $projectRoot 'Install-ArsenikProfile.ps1'
+        $instAst = [System.Management.Automation.Language.Parser]::ParseFile($instPath, [ref]$null, [ref]$null)
+        $instParams = @($instAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+        Assert-True -Actual ($instParams -contains 'Version')
+        Assert-True -Actual ($instParams -contains 'SkipIntegrityCheck')
+        $instTxt = [System.IO.File]::ReadAllText($instPath, [System.Text.Encoding]::UTF8)
+        Assert-True -Actual ($instTxt -match 'release-checksums\.txt')
+        Assert-True -Actual ($instTxt -match 'arsenik-cli\.zip')
+        Assert-False -Actual ($instTxt -match 'archive/refs/heads/') -Message 'Must download versioned release artifact, not main.zip'
+    }
+
+    It 'F20.8: Local plugin loader loads a temporary local/*.ps1 plugin safely' {
+        $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\tools.ps1"
+            $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_lp_' + [System.Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpDir -Force
+            try {
+                [System.IO.File]::WriteAllText((Join-Path $tmpDir 'sample.ps1'), "function global:arsenik-sample-plug { 'PLUG_OK' }`r`n", [System.Text.UTF8Encoding]::new($true))
+                $res = Invoke-ArsenikLocalPluginLoad -LocalDir $tmpDir -PassThru
+                Write-Output ('LP_COUNT:' + $res.Count)
+                Write-Output (arsenik-sample-plug)
+            } finally {
+                Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0
+        Assert-Match -Actual $result.StdOut -Pattern 'LP_COUNT:1'
+        Assert-Match -Actual $result.StdOut -Pattern 'PLUG_OK'
     }
 }
 
@@ -1609,7 +1678,7 @@ Describe 'Feature 25: R4-HizCapraz-Hardening' -Tier 1 -Feature 'R4-HizCapraz-Har
     }
 
     It 'F25.5: subsystems\network.ps1 contains zero GoruntuluToplanti typo' {
-        $netContent = [System.IO.File]::ReadAllText((Join-Path $subsystemsDir 'network.ps1'), [System.Text.Encoding]::UTF8)
+        $netContent = Get-ArsenikSubsystemSource -Name 'network'
         Assert-False -Actual ($netContent -cmatch 'GoruntuluToplanti') -Message 'Found concatenated GoruntuluToplanti typo in subsystems\network.ps1'
         Assert-Match -Actual $netContent -Pattern 'Goruntulu Toplanti'
     }
@@ -1627,6 +1696,8 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
             $mockClient = [pscustomobject]@{}
             $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
                 param($req, $tok)
+                $null = $req
+                $null = $tok
                 $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.Http.HttpStatusCode]::ServiceUnavailable)
                 return [System.Threading.Tasks.Task]::FromResult($resp)
             }
@@ -1657,6 +1728,8 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
             $mockClient = [pscustomobject]@{}
             $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
                 param($req, $tok)
+                $null = $req
+                $null = $tok
                 $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.Http.HttpStatusCode]::ServiceUnavailable)
                 return [System.Threading.Tasks.Task]::FromResult($resp)
             }
@@ -1756,14 +1829,16 @@ Describe 'Feature 26: R4b-Network-Identity-DNS' -Tier 1 -Feature 'R4b-Network-Id
         Assert-Match -Actual $result.StdOut -Pattern 'FAST_OK:True'
     }
 
-    It 'F26.5: Get-ArsenikNetworkContext honors mocked Get-NetAdapter and Get-NetIPAddress without leaking host NICs' {
+    It 'F26.5: Get-ArsenikNetworkContext honors mocked Get-NetAdapter and Get-NetIPAddress without live OS IP leakage' {
         $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
-        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 15000 -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
             try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch { $null = $_ }
             $mockClient = [pscustomobject]@{}
             $mockClient | Add-Member -MemberType ScriptMethod -Name 'SendAsync' -Value {
                 param($req, $tok)
+                $null = $req
+                $null = $tok
                 $resp = [System.Net.Http.HttpResponseMessage]::new([System.Net.Http.HttpStatusCode]::ServiceUnavailable)
                 return [System.Threading.Tasks.Task]::FromResult($resp)
             }

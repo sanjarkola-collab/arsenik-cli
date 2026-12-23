@@ -1,5 +1,6 @@
 # Local state, backups, caches, and runtime artifacts
 .agents/
+local/
 backups/
 opt_backups/
 data/

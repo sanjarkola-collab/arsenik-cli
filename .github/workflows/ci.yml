@@ -5,7 +5,15 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      run_tier4:
+        description: 'Run Tier 4 Real-World E2E tests'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,26 +66,33 @@ jobs:
             'Microsoft.PowerShell_profile.ps1',
             'profile.ps1',
             'Install-ArsenikProfile.ps1',
-            'ps7\Microsoft.PowerShell_profile.ps1'
-          ) + @(Get-ChildItem -Path 'subsystems', 'Tests', 'Tests\E2E', 'Tests\E2E\Tiers' -Filter '*.ps1' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+            'ps7\Microsoft.PowerShell_profile.ps1',
+            'ps7\profile.ps1'
+          ) + @(Get-ChildItem -Path 'subsystems', 'Tests' -Filter '*.ps1' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
           $highRules = @(
             'PSAvoidUsingEmptyCatchBlock',
             'PSAvoidUsingInvokeExpression',
             'PSAvoidUsingPlainTextForPassword',
             'PSAvoidUsingConvertToSecureStringWithPlainText'
           )
-          $blocking = @()
+          $allFindings = @()
           foreach ($t in $targets) {
             if (-not (Test-Path -LiteralPath $t -PathType Leaf)) { continue }
-            $findings = @(Invoke-ScriptAnalyzer -Path $t -Severity Error, Warning)
-            $blocking += @($findings | Where-Object { [string]$_.Severity -in @('Error', 'ParseError') -or $_.RuleName -in $highRules })
+            $allFindings += @(Invoke-ScriptAnalyzer -Path $t -Severity Error, Warning)
           }
+          $blocking = @($allFindings | Where-Object { [string]$_.Severity -in @('Error', 'ParseError') -or $_.RuleName -in $highRules })
           if ($blocking.Count -gt 0) {
             $blocking | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize | Out-String -Width 4096 | Write-Host
             Write-Host "::error::PSScriptAnalyzer gate failed with $($blocking.Count) blocking finding(s)."
             exit 1
           }
-          Write-Host "PSScriptAnalyzer gate passed: 0 errors, 0 high-signal findings."
+          $warningCeiling = 566
+          $warningCount = @($allFindings | Where-Object { [string]$_.Severity -eq 'Warning' }).Count
+          Write-Host "PSScriptAnalyzer summary: Error=0 HighSignal=0 Warnings=$warningCount (ceiling=$warningCeiling)"
+          if ($warningCount -gt $warningCeiling) {
+            Write-Host "::error::PSScriptAnalyzer warning count ($warningCount) exceeded ratchet ceiling ($warningCeiling)."
+            exit 1
+          }
 
       - name: Test Installer and Dual-Engine Profile Load
         shell: pwsh
@@ -105,3 +120,21 @@ jobs:
         shell: pwsh
         run: |
           & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2,3 -Engine Both
+
+  nightly-tier4:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_tier4 == true)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Arsenik Profile
+        shell: pwsh
+        run: |
+          & .\Install-ArsenikProfile.ps1 -NoBackup -Confirm:$false
+
+      - name: Run Nightly Real-World E2E Suite (Tier 4)
+        shell: pwsh
+        run: |
+          & .\Tests\E2E\Run-E2ETests.ps1 -Tier 4 -Engine Both

@@ -18,7 +18,7 @@ Describe 'Tier 2: AST Language Parser Zero-Error Verification' -Tier 2 {
     }
 
     It 'T2.2: Every subsystem in subsystems\*.ps1 has 0 parse errors' {
-        $subsystemFiles = Get-ChildItem -Path $subsystemsDir -Filter '*.ps1'
+        $subsystemFiles = Get-ChildItem -Path $subsystemsDir -Filter '*.ps1' -Recurse -File
         foreach ($sub in $subsystemFiles) {
             $errors = Test-ScriptSyntax -Path $sub.FullName
             Assert-Equal -Actual $errors.Count -Expected 0 -Message ('Subsystem {0} syntax error: {1}' -f $sub.Name, (($errors | ForEach-Object { $_.Message }) -join '; '))
@@ -516,7 +516,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
                     (Join-Path $env:ARSENIK_TEST_ROOT 'profile.ps1'),
                     (Join-Path $env:ARSENIK_TEST_ROOT 'Install-ArsenikProfile.ps1'),
                     (Join-Path $env:ARSENIK_TEST_ROOT 'ps7\Microsoft.PowerShell_profile.ps1')
-                ) + @(Get-ChildItem -LiteralPath (Join-Path $env:ARSENIK_TEST_ROOT 'subsystems') -Filter '*.ps1' -File | ForEach-Object { $_.FullName })
+                ) + @(Get-ChildItem -LiteralPath (Join-Path $env:ARSENIK_TEST_ROOT 'subsystems') -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
                 $rxMatch = [regex]'-(?:not)?match\s+[''"][^''"]*\[[^\]]*(?:A-Z|a-z)[^\]]*\][^''"]*[''"]'
                 $rxReplace = [regex]'-replace\s+[''"][^''"]*\[[^\]]*(?:A-Z|a-z)[^\]]*\][^''"]*[''"]'
                 $rxCase = [regex]'\.To(?:Lower|Upper)\s*\(\s*\)'

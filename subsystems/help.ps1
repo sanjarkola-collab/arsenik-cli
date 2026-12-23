@@ -69,8 +69,7 @@ function global:yardim {
     if ($showArac) {
         [void]$sb.AppendLine("`n  $($t.Purple)$($t.Bold)ARACLAR$($t.Reset)")
         & $addRow 'arsenik-doktor'   'Profil sagligi ve CLI arac envanteri' $t.Purple
-        & $addRow 'ai <soru>'        'Failover yapay zeka asistani (pipeline destekli)' $t.Purple
-        & $addRow 'ytd / ytmp3'      'YouTube en yuksek kalite MP4 / MP3 indirici' $t.Purple
+        & $addRow 'arsenik-eklenti'  'Yerel eklentileri yonetir (local/*.ps1)' $t.Purple
         & $addRow 'll / la / tree'   'Modern eza dosya listesi ve agac gorunumu' $t.Purple
         & $addRow 'view / mkcd / fz' 'bat goruntule | klasor ac+gir | fzf hizli atla' $t.Purple
         & $addRow 'z / zi / Ctrl+R'  'zoxide dizin atlama | fzf komut gecmisi arama' $t.Purple

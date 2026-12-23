@@ -82,9 +82,9 @@ Describe 'Tier 3: Subsystem Decoupling & Shared Core Helpers' -Tier 3 {
             . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
             # Load ui
             . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
-            # Load tools and invoke freellm help
+            # Load tools and invoke arsenik-eklenti help
             . "$env:ARSENIK_TEST_ROOT\subsystems\tools.ps1"
-            $null = freellm help
+            $null = arsenik-eklenti help
             # Ensure network was not eagerly loaded
             $netLoaded = (Get-Command -Name 'hiz-capraz' -ErrorAction SilentlyContinue)
             Write-Output ('NETWORK_IS_LOADED:' + ($null -ne $netLoaded))

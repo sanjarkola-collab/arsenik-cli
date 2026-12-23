@@ -1,0 +1,951 @@
+﻿# ==============================================================================
+#  ARSENIK CLI - SYSTEM / DRIVERS, ADMIN & HEALTH
+# ==============================================================================
+
+# ==============================================================================
+#  SURUCU (DRIVER) GUNCELLEME VE DONANIM DENETIMI
+# ==============================================================================
+
+
+function global:driverguncelle {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [switch]$ProblemOnly,
+        [switch]$Scan,
+        [switch]$Install,
+        [switch]$MicrosoftUpdate,
+        [switch]$AutoReboot,
+        [switch]$Offline,
+        [Alias('List')]
+        [switch]$ListAll,
+        [switch]$Advanced,
+        [string]$DriversPath,
+        [switch]$DryRun,
+        [switch]$ListOnly,
+        [switch]$Silent,
+        [switch]$Force
+    )
+
+    $isAdmin = Test-KaanProfileElevated -Quiet
+
+    # 0. Hizli Salt-Okunur Sorunlu Aygit Taramasi (-ProblemOnly)
+    if ($ProblemOnly) {
+        Write-Host "  -> Sorunlu veya eksik PnP donanimlari denetleniyor (pnputil /enum-devices /problem)..." -ForegroundColor Gray
+        if (Get-Command 'pnputil.exe' -ErrorAction SilentlyContinue) {
+            $pnpOut = & pnputil.exe /enum-devices /problem 2>&1
+            $pnpOut | ForEach-Object { Write-Host ("   " + $_) -ForegroundColor Gray }
+        } else {
+            $problemDevices = @(Get-PnpDevice -Status Error,Degraded,Unknown -ErrorAction SilentlyContinue)
+            if ($problemDevices.Count -gt 0) {
+                Write-Host ("  [!] {0} adet sorunlu donanim aygiti bulundu:" -f $problemDevices.Count) -ForegroundColor Yellow
+                $problemDevices | Select-Object Status, Class, FriendlyName, InstanceId | Format-Table -AutoSize
+            } else {
+                Write-Host "  [OK] Sorunlu PnP aygiti bulunamadi." -ForegroundColor Green
+            }
+        }
+        return
+    }
+
+    # 1. Donanim Degisikliklerini Tara (-Scan)
+    if ($Scan) {
+        if (-not $isAdmin) {
+            Write-Host "  [!] Donanim taramasi (pnputil /scan-devices) icin Yonetici (Administrator) yetkisi gereklidir." -ForegroundColor Yellow
+            Write-Host "      Tavsiye: Yonetici olarak calistirmak icin: 'yukselt donanim-guncelle -Scan'" -ForegroundColor DarkGray
+            return
+        }
+        Write-Host "  -> Donanim degisiklikleri taranıyor (pnputil /scan-devices)..." -ForegroundColor Cyan
+        if (Get-Command 'pnputil.exe' -ErrorAction SilentlyContinue) {
+            & pnputil.exe /scan-devices | Out-Host
+        }
+        Write-Host "  [OK] Donanim taramasi tamamlandi." -ForegroundColor Green
+        return
+    }
+
+    # 2. Surucu Listeleme (-List / -ListAll)
+    if ($ListAll -or $ListOnly) {
+        driver-liste
+        return
+    }
+
+    $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and [bool]$PSBoundParameters['WhatIf']) -or [bool]$WhatIfPreference -or [bool]$DryRun
+    if ($isSimulation -and -not $Install -and -not $DriversPath) {
+        Write-Host "  [WhatIf / DryRun] PnP donanim ve surucu kontrolu yapildi (degisiklik uygulanmadi)." -ForegroundColor DarkYellow
+        return
+    }
+    if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'driverguncelle') }
+
+    if ($Install -and -not $isAdmin) {
+        Write-Host "  [!] Surucu kurmak icin Yonetici (Administrator) yetkisi gereklidir." -ForegroundColor Yellow
+        Write-Host "      Tavsiye: Yonetici olarak calistirmak icin terminale 'yukselt donanim-guncelle -Install' veya 'yukselt donanım-güncelle -Install' yazabilirsiniz." -ForegroundColor DarkGray
+        return
+    }
+
+    $root = Get-KaanUtilRoot
+    $repairScript = if ($root) { Join-Path $root 'scripts\driverguncelle.ps1' } else { $null }
+    if ($repairScript -and (Test-Path -LiteralPath $repairScript -PathType Leaf) -and ($Install -or $Advanced -or $DriversPath)) {
+        $forward = @{}
+        $validParams = @('Install', 'AutoReboot', 'Offline', 'ListAll', 'Advanced', 'DriversPath', 'DryRun')
+        foreach ($name in $PSBoundParameters.Keys) {
+            if ($name -eq 'WhatIf') {
+                $forward['DryRun'] = [bool]$PSBoundParameters['WhatIf']
+            } elseif ($validParams -contains $name) {
+                $forward[$name] = $PSBoundParameters[$name]
+            }
+        }
+        if ($ListOnly) { $forward.Remove('Install') }
+        & $repairScript @forward
+        return
+    }
+
+    Write-ArsenikBanner -Title 'DRIVER GUNCELLE | Windows Aygit & Donanim Surucu Motoru' -Accent 'Cyan'
+
+    # 1. PnP Aygit Saglik Taramasi
+    Write-Host "  -> Sorunlu veya eksik PnP donanimlari denetleniyor..." -ForegroundColor Gray
+    $problemDevices = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' })
+    if ($problemDevices.Count -gt 0) {
+        Write-Host ("  [!] {0} adet sorunlu veya eksik suruculu aygit tespit edildi:" -f $problemDevices.Count) -ForegroundColor Yellow
+        $problemDevices | Select-Object Status, Class, FriendlyName, InstanceId | Format-Table -AutoSize
+    } else {
+        Write-Host "  [OK] Tum PnP donanim aygitlari saglikli durumda." -ForegroundColor Green
+    }
+
+    # 2. Microsoft Update Catalog Surucu Taramasi (PSWindowsUpdate veya yerel COM API)
+    # Eger yerel bir -DriversPath belirtilmisse, Microsoft Update Catalog taramasi yalnizca -MicrosoftUpdate belirtildiginde yapilir.
+    $driverFound = $false
+    if (-not $DriversPath -or $MicrosoftUpdate) {
+        if (Get-Module -ListAvailable -Name PSWindowsUpdate) {
+            Write-Host "  -> Microsoft Update Catalog uzerinden guncel suruculer taranıyor (PSWindowsUpdate)..." -ForegroundColor Gray
+            try {
+                Import-Module PSWindowsUpdate -ErrorAction SilentlyContinue
+                $driverUpdates = @(Get-WindowsUpdate -MicrosoftUpdate -Category "Drivers" -ErrorAction SilentlyContinue)
+                if ($driverUpdates.Count -gt 0) {
+                    $driverFound = $true
+                    Write-Host ("  [*] {0} adet resmi donanim surucu guncellemesi mevcut:" -f $driverUpdates.Count) -ForegroundColor Cyan
+                    $driverUpdates | Select-Object Title, KB, Size | Format-Table -AutoSize
+                    if ($Install -and -not $isSimulation) {
+                        Write-Host "  -> Suruculer yukleniyor (Otomatik yeniden baslatma kapali)..." -ForegroundColor Yellow
+                        Get-WindowsUpdate -MicrosoftUpdate -Category "Drivers" -AcceptAll -Install -AutoReboot:$AutoReboot | Out-Host
+                        Write-Host "  [OK] Surucu kurulumlari tamamlandi." -ForegroundColor Green
+                    } elseif ($Install -and $isSimulation) {
+                        Write-Host "  [SIM] DryRun/WhatIf aktif: surucu kurulumu simule edildi." -ForegroundColor DarkYellow
+                    } elseif (-not $Install) {
+                        Write-Host "  (Suruculeri kurmak icin: donanim-guncelle -Install)" -ForegroundColor DarkGray
+                    }
+                }
+            } catch {
+                Write-Host ("  [!] PSWindowsUpdate surucu sorgusu: " + $_.Exception.Message) -ForegroundColor DarkGray
+            }
+        }
+
+        if (-not $driverFound) {
+            # Native Microsoft.Update.Session COM Motoru (PSWindowsUpdate yoksa veya sifir sonuc verdiyse)
+            try {
+                Write-Host "  -> Windows Update COM API ile donanim suruculeri denetleniyor (Type='Driver')..." -ForegroundColor Gray
+                $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
+                $searcher = $session.CreateUpdateSearcher()
+                $searcher.Online = [bool]$MicrosoftUpdate -and (-not $Offline)
+                $searchResult = $searcher.Search("IsInstalled=0 and Type='Driver' and IsHidden=0")
+                $comDrivers = $searchResult.Updates
+                if ($comDrivers -and $comDrivers.Count -gt 0) {
+                    $driverFound = $true
+                    Write-Host ("  [*] {0} adet resmi donanim surucu guncellemesi bulundu:" -f $comDrivers.Count) -ForegroundColor Cyan
+                    foreach ($drv in $comDrivers) {
+                        Write-Host ("   * {0}" -f $drv.Title) -ForegroundColor Gray
+                    }
+                    if ($Install -and -not $isSimulation) {
+                        Write-Host "  -> COM motoru uzerinden suruculer indiriliyor ve kuruluyor..." -ForegroundColor Yellow
+                        $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+                        foreach ($d in $comDrivers) { [void]$coll.Add($d) }
+                        $downloader = $session.CreateUpdateDownloader()
+                        $downloader.Updates = $coll
+                        [void]$downloader.Download()
+                        $installer = $session.CreateUpdateInstaller()
+                        $installer.Updates = $coll
+                        $res = $installer.Install()
+                        Write-Host "  [OK] Surucu kurulumlari tamamlandi (Sonuc kodu: $($res.ResultCode))." -ForegroundColor Green
+                    } elseif ($Install -and $isSimulation) {
+                        Write-Host "  [SIM] DryRun/WhatIf aktif: COM surucu kurulumu simule edildi." -ForegroundColor DarkYellow
+                    } elseif (-not $Install) {
+                        Write-Host "  (Suruculeri kurmak icin: donanim-guncelle -Install)" -ForegroundColor DarkGray
+                    }
+                } else {
+                    Write-Host "  [OK] Windows Update ve Surucu deposunda bekleyen yeni surucu guncellemesi yok." -ForegroundColor Green
+                }
+            } catch {
+                Write-Host ("  [!] Windows Update COM API surucu tarama uyarisi: " + $_.Exception.Message) -ForegroundColor DarkGray
+            }
+        }
+    }
+
+    # 3. Yerel Klasorden INF Enjeksiyonu (DriversPath belirtilmisse)
+    if ($DriversPath) {
+        if (-not (Test-Path -LiteralPath $DriversPath)) {
+            Write-Host "  [!] Belirtilen surucu dizini bulunamadi: $DriversPath" -ForegroundColor Yellow
+        } else {
+            Write-Host ("  -> Yerel klasorden PnPUtil ile surucu yukleniyor: " + $DriversPath) -ForegroundColor Yellow
+            $infFiles = @(Get-ChildItem -Path $DriversPath -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)
+            if ($infFiles.Count -eq 0) {
+                Write-Host "  [!] Belirtilen klasorde hicbir .inf surucu dosyasi bulunamadi: $DriversPath" -ForegroundColor Yellow
+            } else {
+                Write-Host ("  [*] {0} adet .inf surucu paketi tespit edildi." -f $infFiles.Count) -ForegroundColor Gray
+                # Dijital Imza / Authenticode Guvenlik Denetimi
+                $catFiles = @(Get-ChildItem -Path $DriversPath -Filter '*.cat' -Recurse -File -ErrorAction SilentlyContinue)
+                $unsignedCount = 0
+                foreach ($cat in $catFiles) {
+                    $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName -ErrorAction SilentlyContinue
+                    if (-not $sig -or $sig.Status -ne 'Valid') {
+                        $unsignedCount++
+                        Write-Host ("  [!] Imzasiz/Dogrulanamayan Katalog: {0} ({1})" -f $cat.Name, $(if ($sig) { $sig.Status } else { 'Imza Yok' })) -ForegroundColor Yellow
+                    }
+                }
+                if ($Install -and -not $isSimulation) {
+                    pnputil.exe /add-driver "$DriversPath\*.inf" /subdirs /install | Out-Host
+                } elseif ($Install -and $isSimulation) {
+                    Write-Host "  [SIM] DryRun/WhatIf aktif: pnputil.exe /add-driver `"$DriversPath\*.inf`" /subdirs /install" -ForegroundColor DarkYellow
+                } else {
+                    Write-Host "  [PLANI] pnputil.exe /add-driver `"$DriversPath\*.inf`" /subdirs /install" -ForegroundColor DarkGray
+                }
+            }
+        }
+    }
+}
+
+function global:donanim-guncelle {
+    <#
+    .SYNOPSIS
+        Windows aygit ve donanim surucu tarama ve guncelleme motoru.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [switch]$ProblemOnly,
+        [switch]$Scan,
+        [switch]$Install,
+        [switch]$MicrosoftUpdate,
+        [switch]$AutoReboot,
+        [switch]$Offline,
+        [Alias('List')]
+        [switch]$ListAll,
+        [switch]$Advanced,
+        [string]$DriversPath,
+        [switch]$DryRun,
+        [switch]$ListOnly,
+        [switch]$Silent,
+        [switch]$Force
+    )
+    if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'donanim-guncelle')) {
+        driverguncelle @PSBoundParameters
+    }
+}
+
+function global:donanım-güncelle {
+    <#
+    .SYNOPSIS
+        Windows aygit ve donanim surucu tarama ve guncelleme motoru (Turkce karakterli tam sarmalayici).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [switch]$ProblemOnly,
+        [switch]$Scan,
+        [switch]$Install,
+        [switch]$MicrosoftUpdate,
+        [switch]$AutoReboot,
+        [switch]$Offline,
+        [Alias('List')]
+        [switch]$ListAll,
+        [switch]$Advanced,
+        [string]$DriversPath,
+        [switch]$DryRun,
+        [switch]$ListOnly,
+        [switch]$Silent,
+        [switch]$Force
+    )
+    if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'donanım-güncelle')) {
+        driverguncelle @PSBoundParameters
+    }
+}
+
+Set-Alias -Name '-guncelle'       -Value 'guncelle'        -Scope Global -ErrorAction SilentlyContinue
+Set-Alias -Name 'güncelle'        -Value 'guncelle'        -Scope Global -ErrorAction SilentlyContinue
+Set-Alias -Name 'güncelle-tam'    -Value 'guncelle-tam'    -Scope Global -ErrorAction SilentlyContinue
+Set-Alias -Name 'güncelle-sistem' -Value 'guncelle-sistem' -Scope Global -ErrorAction SilentlyContinue
+Set-Alias -Name 'cligüncelle'     -Value 'cliguncelle'     -Scope Global -ErrorAction SilentlyContinue
+
+function global:driver-liste {
+    <#
+    .SYNOPSIS
+        Windows tarafindan taninan imzali ve onayli aygit suruculerini listeler.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [string]$Filter,
+
+        [switch]$ProblemOnly,
+
+        [string]$Class
+    )
+
+    Write-ArsenikBanner -Title 'DRIVER LISTE | Windows Onayli Suruculer' -Accent 'Cyan'
+
+    if ($ProblemOnly) {
+        Write-Host "  -> Donanim saglik durumu denetleniyor..." -ForegroundColor Yellow
+        $errors = @(Get-PnpDevice -Status Error,Degraded -ErrorAction SilentlyContinue)
+        if ($errors.Count -gt 0) {
+            Write-Host ("`n  [!] {0} adet KRITIK / HATALI aygit bulundu:`n" -f $errors.Count) -ForegroundColor Red
+            $errors | Select-Object Status, Class, FriendlyName, InstanceId | Format-Table -AutoSize
+        } else {
+            Write-Host "  [OK] Kritik veya hatali (Error/Degraded) donanim surucusu bulunamadi." -ForegroundColor Green
+        }
+        $unknown = @(Get-PnpDevice -Status Unknown -ErrorAction SilentlyContinue)
+        if ($unknown.Count -gt 0) {
+            Write-Host ("  [*] {0} adet baglantisi kesilmis / pasif aygit kaydi mevcut." -f $unknown.Count) -ForegroundColor DarkGray
+        }
+        Write-Host ''
+        return
+    }
+
+    Write-Host "  -> Surucu veritabani sorgulaniyor (hizli CIM ozellik projeksiyonu)..." -ForegroundColor DarkGray
+    $query = Get-CimInstance Win32_PnPSignedDriver -Property DeviceName, DriverVersion, Manufacturer, DriverDate, IsSigned, DeviceClass -ErrorAction SilentlyContinue | Where-Object { $_.DeviceName }
+
+    if ($Filter) {
+        $fLower = $Filter.ToLowerInvariant()
+        $query = $query | Where-Object {
+            ($null -ne $_.DeviceName -and $_.DeviceName.ToLowerInvariant().Contains($fLower)) -or
+            ($null -ne $_.Manufacturer -and $_.Manufacturer.ToLowerInvariant().Contains($fLower))
+        }
+    }
+
+    if ($Class) {
+        $cLower = $Class.ToLowerInvariant()
+        $query = $query | Where-Object { $null -ne $_.DeviceClass -and $_.DeviceClass.ToLowerInvariant().Contains($cLower) }
+    }
+
+    $sorted = @($query | Sort-Object DeviceName)
+    if ($sorted.Count -eq 0) {
+        Write-Host "  [!] Filtre ile eslesen surucu bulunamadi." -ForegroundColor Yellow
+        Write-Host "  ==========================================================================`n" -ForegroundColor Cyan
+        return
+    }
+
+    $sorted | Select-Object @{Name="Aygit Adi"; Expression={$_.DeviceName}},
+                           @{Name="Surum"; Expression={$_.DriverVersion}},
+                           @{Name="Uretici"; Expression={if ($_.Manufacturer) { $_.Manufacturer } else { "Bilinmiyor" }}},
+                           @{Name="Imzali"; Expression={if ($_.IsSigned) { "[Imzali]" } else { "[Imzasiz]" }}} | Format-Table -AutoSize
+
+    Write-Host ("  [OK] Toplam {0} adet Windows surucusu listelendi." -f $sorted.Count) -ForegroundColor Green
+    Write-Host "  ==========================================================================`n" -ForegroundColor Cyan
+}
+
+# OTOKAPAT: Zaman Ayarli Guvenli Kapatma (Orn: otokapat 45, otokapat 45m, otokapat 01:30, otokapat -Test)
+function global:otokapat {
+    <#
+    .SYNOPSIS
+        Bilgisayari belirtilen sure veya tam saatte guvenle kapatir.
+    .EXAMPLE
+        otokapat 45         # 45 dakika sonra kapat
+        otokapat 45m        # 45 dakika sonra kapat
+        otokapat 2 saat     # 2 saat sonra kapat
+        otokapat 01:30      # Gece 01:30'da kapat
+        otokapat -Test      # Zamanlama simulasyonu (kapatma tetiklemez)
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
+        [string[]]$SureInput,
+
+        [switch]$Test
+    )
+
+    $isSimulation = $Test -or ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference
+    if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('Bilgisayar', 'otokapat') }
+
+    $filteredArgs = @()
+    if ($SureInput) {
+        foreach ($arg in $SureInput) {
+            if ($arg -match '^-(Test|WhatIf|Confirm)$') {
+                $isSimulation = $true
+            } else {
+                $filteredArgs += $arg
+            }
+        }
+    }
+
+    $sureStr = if ($filteredArgs.Count -gt 0) { ($filteredArgs -join " ").Trim() } else { "" }
+    if ([string]::IsNullOrWhiteSpace($sureStr)) {
+        if ($isSimulation) {
+            $sureStr = "30m"
+        } else {
+            Write-Host ""
+            Write-Host "  [OTOKAPAT] Kapatma suresi girin (Orn: 45, 45m, 2 saat, 01:30)" -ForegroundColor Yellow
+            $sureStr = Read-Host "  Sure [Varsayilan: 30 dakika]"
+            if ([string]::IsNullOrWhiteSpace($sureStr)) { $sureStr = "30m" }
+        }
+    }
+
+    $dakika = 0
+    $sureStrClean = $sureStr.Trim().ToLowerInvariant()
+
+    if ($sureStrClean -match "^(\d{1,2}):(\d{2})$") {
+        $hedefSaat = [int]$Matches[1]
+        $hedefDakika = [int]$Matches[2]
+        if ($hedefSaat -gt 23 -or $hedefDakika -gt 59) {
+            Write-Host "  [!] Gecersiz saat formati: $sureStr (00:00 - 23:59 arasi giriniz)" -ForegroundColor Red
+            return $false
+        }
+        $simdi = Get-Date
+        $hedefTarih = Get-Date -Hour $hedefSaat -Minute $hedefDakika -Second 0
+        if ($hedefTarih -le $simdi) { $hedefTarih = $hedefTarih.AddDays(1) }
+        $fark = $hedefTarih - $simdi
+        $dakika = [math]::Max(1, [int][math]::Round($fark.TotalMinutes))
+    }
+    elseif ($sureStrClean -match "(\d+)\s*(?:saat|sa|s|h)\s*(\d+)\s*(?:dakika|dak|dk|d|m|min)?") {
+        $dakika = ([int]$Matches[1] * 60) + [int]$Matches[2]
+    }
+    elseif ($sureStrClean -match "^([\d\.,]+)\s*(?:saat|sa|s|h|hour|hours)$") {
+        $saatSayi = [double]($Matches[1] -replace ",", ".")
+        $dakika = [int][math]::Round($saatSayi * 60)
+    }
+    elseif ($sureStrClean -match "^(\d+)\s*(?:dakika|dak|dk|d|m|min)?$") {
+        $dakika = [int]$Matches[1]
+    }
+    else {
+        Write-Host "  [!] Sure formati anlasilamadi ($sureStr), varsayilan 30 dakika uygulaniyor." -ForegroundColor DarkYellow
+        $dakika = 30
+    }
+
+    if ($dakika -le 0) { $dakika = 30 }
+    $toplamSaniye = $dakika * 60
+    $kapanisZamani = (Get-Date).AddMinutes($dakika)
+
+    if ($isSimulation) {
+        Write-ArsenikSection -Title 'OTOKAPAT - TEST / SIMULASYON' -Accent 'Amber'
+        Write-ArsenikKV -Key 'Girilen Sure'    -Value $sureStr -ValueColor 'Text'
+        Write-ArsenikKV -Key 'Hesaplanan Sure' -Value ("{0} dakika ({1} saniye)" -f $dakika, $toplamSaniye) -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'Kapanis Zamani'  -Value $kapanisZamani.ToString('HH:mm:ss (dd.MM.yyyy)') -ValueColor 'Amber'
+        Write-ArsenikKV -Key 'Durum'           -Value 'Test basarili (kapatma tetiklenmedi)' -ValueColor 'Green'
+        Write-Host ''
+        return $true
+    }
+
+    Write-ArsenikSection -Title 'OTOKAPAT - ZAMAN AYARLI KAPATMA' -Accent 'Red'
+    Write-ArsenikKV -Key 'Girilen Sure'   -Value $sureStr -ValueColor 'Text'
+    Write-ArsenikKV -Key 'Kapanis Zamani' -Value ("{0} ({1} dakika sonra)" -f $kapanisZamani.ToString('HH:mm:ss'), $dakika) -ValueColor 'Amber'
+
+    $global:LASTEXITCODE = 0
+    shutdown.exe /s /t $toplamSaniye /c "Otokapat: Bilgisayariniz kapatilacaktir."
+    if ($LASTEXITCODE -eq 0) {
+        Write-ArsenikKV -Key 'Durum' -Value 'Aktif (iptal: iptalkapat)' -ValueColor 'Green'
+    } else {
+        Write-ArsenikKV -Key 'Durum' -Value ("Baslatilamadi (Hata kodu: $LASTEXITCODE)") -ValueColor 'Red'
+    }
+    Write-Host ''
+    return ($LASTEXITCODE -eq 0)
+}
+
+function global:iptalkapat {
+    [CmdletBinding()]
+    param()
+    $global:LASTEXITCODE = 0
+    shutdown.exe /a 2>$null
+    Write-Host ("`n  {0} Zamanlanmis bilgisayar kapatma islemi iptal edildi.`n" -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'))
+}
+
+function global:Test-KaanTrustedPath {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([string]$Path, [string[]]$Roots)
+    # Duz StartsWith YANLIS olur: "C:\X\Ollama2" yolunu "C:\X\Ollama" altinda
+    # sanar. DIZIN SINIRINA saygi gostermek icin sona ayirici eklenir.
+    foreach ($r in $Roots) {
+        $rNorm = $r.TrimEnd('\') + '\'
+        if (($Path.TrimEnd('\') + '\').StartsWith($rNorm, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+# TEMIZLE: Temp, CrashDump, DNS ve Geri Donusum Kutusu Hizli Temizligi
+function global:temizle {
+    <#
+    .SYNOPSIS
+        Temp, CrashDump ve DNS onbellegini GUVENLI sekilde temizler.
+    .DESCRIPTION
+        Eski surum %TEMP% agacini yas filtresi ve izin listesi OLMADAN siliyordu.
+        Bu, calisan yapay zeka / gelistirme araclarini (Antigravity, MCP sunuculari,
+        IDE'ler, node) bozar: bu araclar acik dosyalarini ve soket/oturum
+        durumlarini %TEMP% altinda tutar. Ayni kusur depo tarafinda
+        Invoke-KaanTweak/CleanTempFiles icin daha once tespit edilip duzeltilmisti;
+        profil surumu geride kalmisti.
+
+        Kurallar:
+          - 24 saatten YENI hicbir sey silinmez (varsayilan, -MinAgeHours ile ayarlanir).
+          - Guvenilir arac kok dizinlerine hic dokunulmaz. Guven %TEMP%'in KENDISINE
+            degil, ARAC DIZINLERINE verilir; yoksa izin listesi gercek dropper'lari
+            da korurdu.
+          - Dizinin LastWriteTime'i icindeki dosyalar degisince guncellenmez;
+            bu yuzden CreationTime ile birlikte EN YENI damga esas alinir.
+          - Prefetch ARTIK VARSAYILAN OLARAK SILINMEZ: silmek uygulama acilis
+            surelerini OLCULEBILIR SEKILDE KOTULESTIRIR (dusuk gecikme hedefiyle
+            celisir). Gercekten isteniyorsa -IncludePrefetch ile.
+          - Geri Donusum Kutusu yalniz -GeriDonusum ile bosaltilir. Eskiden her
+            calistirmada sorusuz ve kalici olarak bosaltiliyordu; "temp temizligi"
+            isteyen birinin sildigi dosyalari geri alma sansi da gidiyordu.
+    #>
+    [CmdletBinding()]
+    param(
+        [int]$MinAgeHours = 24,
+        [switch]$IncludePrefetch,
+        [Alias('IncludeRecycleBin')]
+        [switch]$GeriDonusum
+    )
+
+    Write-Host ""
+    Write-Host "  * Sistem gecici dosyalari ve onbellekler temizleniyor..." -ForegroundColor Cyan
+
+    # Guvenilir arac kok dizinleri - SABIT KULLANICI ADI YOK, hepsi ortam
+    # degiskenlerinden turetilir.
+    $trustedRoots = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs'),
+        (Join-Path $env:LOCALAPPDATA 'Antigravity'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
+        (Join-Path $env:APPDATA    'Code'),
+        (Join-Path $env:APPDATA    'npm'),
+        (Join-Path $env:USERPROFILE '.gemini'),
+        (Join-Path $env:USERPROFILE '.claude'),
+        (Join-Path $env:USERPROFILE '.hermes'),
+        (Join-Path $env:USERPROFILE '.cache'),
+        (Join-Path $env:USERPROFILE 'scoop'),
+        'C:\MCP'
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+
+    $esik = (Get-Date).AddHours(-[Math]::Abs($MinAgeHours))
+    $silinen = 0; $korunan = 0; [long]$freedBytes = 0
+
+    foreach ($kok in @($env:TEMP, "$env:SystemRoot\Temp", (Join-Path $env:LOCALAPPDATA 'CrashDumps'))) {
+        if (-not $kok -or -not (Test-Path -LiteralPath $kok)) { continue }
+        foreach ($item in @(Get-ChildItem -LiteralPath $kok -Force -ErrorAction SilentlyContinue)) {
+            # En YENI damga: dizinlerde LastWriteTime yanilticidir.
+            $damga = if ($item.CreationTime -gt $item.LastWriteTime) { $item.CreationTime } else { $item.LastWriteTime }
+            if ($damga -gt $esik) { $korunan++; continue }
+            if (Test-KaanTrustedPath -Path $item.FullName -Roots $trustedRoots) { $korunan++; continue }
+            [long]$itemBytes = 0
+            try {
+                if ($item.PSIsContainer) {
+                    $sum = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+                    if ($sum) { $itemBytes = [long]$sum }
+                } else {
+                    $itemBytes = [long]$item.Length
+                }
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                $silinen++
+                $freedBytes += $itemBytes
+            } catch {
+                $korunan++
+            }
+        }
+    }
+
+    if ($IncludePrefetch -and (Test-Path -LiteralPath "$env:SystemRoot\Prefetch")) {
+        Get-ChildItem -LiteralPath "$env:SystemRoot\Prefetch" -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Write-Host "  [!] Prefetch temizlendi - ilk acilislar bir sureligine YAVASLAYACAK." -ForegroundColor DarkYellow
+    }
+
+    Write-ArsenikSection -Title 'TEMIZLIK OZETI' -Accent 'Green'
+    Write-ArsenikKV -Key 'Silinen Oge'    -Value ("$silinen oge ({0} kazanildi)" -f (Format-KaanProfileSize $freedBytes)) -ValueColor 'Green'
+    Write-ArsenikKV -Key 'Korunan Oge'    -Value ("$korunan oge (son $([Math]::Abs($MinAgeHours))s veya arac dizini)") -ValueColor 'Muted'
+    try {
+        Clear-DnsClientCache -ErrorAction Stop
+        Write-ArsenikKV -Key 'DNS Onbellek' -Value 'Temizlendi' -ValueColor 'Green'
+    } catch {
+        Write-ArsenikKV -Key 'DNS Onbellek' -Value ("Temizlenemedi: $($_.Exception.Message)") -ValueColor 'Muted'
+    }
+    if ($GeriDonusum) {
+        try {
+            Clear-RecycleBin -Force -ErrorAction Stop
+            Write-ArsenikKV -Key 'Cop Kutusu' -Value 'Bosaltildi' -ValueColor 'Green'
+        } catch {
+            Write-ArsenikKV -Key 'Cop Kutusu' -Value ("Bosaltilamadi: $($_.Exception.Message)") -ValueColor 'Muted'
+        }
+    } else {
+        Write-ArsenikKV -Key 'Cop Kutusu' -Value 'Dokunulmadi (temizle -GeriDonusum)' -ValueColor 'Muted'
+    }
+    Write-Host ''
+}
+
+# DURUM: Canli Donanim, CPU, GPU, RAM %, Disk, IPv4 ve Uptime HUD Tablosu
+function global:durum {
+    <#
+    .SYNOPSIS
+        Canli donanim, CPU, GPU, RAM %, disk, IPv4 ve uptime Arsenik Night HUD tablosu.
+    #>
+    [CmdletBinding()]
+    param()
+
+    $os  = Get-CimInstance Win32_OperatingSystem -Property Caption, BuildNumber, TotalVisibleMemorySize, FreePhysicalMemory, LastBootUpTime -ErrorAction SilentlyContinue
+    $cpu = Get-CimInstance Win32_Processor -Property Name, LoadPercentage -ErrorAction SilentlyContinue | Select-Object -First 1
+    $gpus = @(Get-CimInstance Win32_VideoController -Property Name -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Name) })
+    $physGpus = @($gpus | Where-Object { $_.Name -notmatch 'Microsoft Basic|Remote Desktop|Parsec|Hyper-V|Virtual' })
+    $gpuNames = if ($physGpus.Count -gt 0) { @($physGpus | ForEach-Object { $_.Name.Trim() }) } else { @($gpus | ForEach-Object { $_.Name.Trim() }) }
+    $gpuDisplay = ($gpuNames | Select-Object -Unique) -join ' + '
+
+    $totRam  = if ($os) { [math]::Round($os.TotalVisibleMemorySize / 1MB, 1) } else { 0 }
+    $freeRam = if ($os) { [math]::Round($os.FreePhysicalMemory / 1MB, 1) } else { 0 }
+    $usedRam = [math]::Round($totRam - $freeRam, 1)
+    $ramPct  = if ($totRam -gt 0) { [math]::Round(($usedRam / $totRam) * 100) } else { 0 }
+    $up      = if ($os -and $os.LastBootUpTime) { (Get-Date) - $os.LastBootUpTime } else { [timespan]::Zero }
+
+    $localIp = '--'
+    try {
+        $ipObj = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } |
+            Select-Object -First 1
+        if ($ipObj) { $localIp = $ipObj.IPAddress }
+    } catch { $null = $_ }
+
+    Write-ArsenikBanner -Title 'SISTEM DURUMU | Donanim, Kaynak & Ag HUD' -Subtitle ("{0} (Build {1})" -f $os.Caption, $os.BuildNumber) -Accent 'Cyan'
+
+    Write-ArsenikSection -Title 'GENEL & ISLEMCI' -Accent 'Blue'
+    Write-ArsenikKV -Key 'Calisma Suresi' -Value ("{0} gun, {1} saat, {2} dk" -f $up.Days, $up.Hours, $up.Minutes) -ValueColor 'White'
+    if ($cpu) {
+        $cpuLoad = if ($null -ne $cpu.LoadPercentage) { [double]$cpu.LoadPercentage } else { 0.0 }
+        $cpuBar  = Format-ArsenikBar -Percent $cpuLoad -Width 14 -ShowPercent
+        Write-ArsenikKV -Key 'Islemci (CPU)' -Value (Format-ArsenikTruncate -Text ($cpu.Name -replace '\s+', ' ') -MaxLength 48) -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'CPU Yuku'      -Value $cpuBar -ValueColor 'Text'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($gpuDisplay)) {
+        Write-ArsenikKV -Key 'Ekran Karti'   -Value (Format-ArsenikTruncate -Text $gpuDisplay -MaxLength 48) -ValueColor 'Purple'
+    }
+    Write-ArsenikKV -Key 'Yerel IPv4'    -Value $localIp -ValueColor 'Green'
+    Write-ArsenikSectionEnd
+
+    Write-ArsenikSection -Title 'BELLEK & DEPOLAMA' -Accent 'Cyan'
+    $ramBar = Format-ArsenikBar -Percent $ramPct -Width 12 -ShowPercent
+    Write-ArsenikKV -Key 'Bellek (RAM)' -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $ramBar, $usedRam, $totRam, $freeRam) -ValueColor 'Text'
+
+    Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -Property DeviceID, Size, FreeSpace -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Size -and $_.Size -gt 0) {
+            $t = [math]::Round($_.Size / 1GB, 1)
+            $f = [math]::Round($_.FreeSpace / 1GB, 1)
+            $u = [math]::Round($t - $f, 1)
+            $pct = if ($t -gt 0) { [math]::Round(($u / $t) * 100) } else { 0 }
+            $dBar = Format-ArsenikBar -Percent $pct -Width 12 -ShowPercent
+            Write-ArsenikKV -Key ("Surucu [{0}]" -f $_.DeviceID) -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $dBar, $u, $t, $f) -ValueColor 'Text'
+        }
+    }
+    Write-ArsenikSectionEnd
+    Write-Host ''
+}
+
+function global:uptime {
+    <#
+    .SYNOPSIS
+        Sistemin, Windows oturumunun ve bu terminalin ne zamandir acik oldugunu gosterir.
+    .DESCRIPTION
+        Sistem suresi son tam acilistan (LastBootUpTime) sayilir. Hizli Baslangic aciksa
+        "Kapat" cekirdegi hazirda beklettigi icin sureyi sifirlamaz; "Yeniden baslat" sifirlar.
+        Oturum suresi bu oturumdaki ilk explorer.exe'nin baslangicindan okunur.
+    .PARAMETER Pretty
+        Linux 'uptime -p' aliskanligi icin kabul edilir; cikti zaten okunur bicimdedir. Kabul
+        edilmeseydi -p ortak parametrelerle (PipelineVariable / ProgressAction) karisip anlasilmaz
+        bir hata verirdi.
+    #>
+    [CmdletBinding()]
+    param([Alias('p')][switch]$Pretty)
+    $null = $Pretty
+    $now = Get-Date
+    $formatSpan = {
+        param([TimeSpan]$Span)
+        if ($Span.Days -gt 0) { '{0} gun {1:D2} sa {2:D2} dk' -f $Span.Days, $Span.Hours, $Span.Minutes }
+        else { '{0:D2} sa {1:D2} dk' -f $Span.Hours, $Span.Minutes }
+    }
+
+    $boot = $null
+    try {
+        $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+    } catch { Write-KaanProfileTrace -Scope "uptime" -Message "Acilis zamani okunamadi: $($_.Exception.Message)" }
+
+    $shellProcess = Get-Process -Id $PID
+    $logon = $null
+    try {
+        $logon = Get-Process -Name explorer -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $shellProcess.SessionId -and $_.StartTime } |
+            Sort-Object StartTime | Select-Object -First 1 -ExpandProperty StartTime
+    } catch { Write-KaanProfileTrace -Scope "uptime" -Message "Oturum baslangici okunamadi: $($_.Exception.Message)" }
+
+    Write-ArsenikSection -Title 'UPTIME' -Accent 'Cyan'
+    if ($boot) {
+        Write-ArsenikKV -Key 'Sistem acik'     -Value ("{0}  (acilis {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $boot)), $boot) -ValueColor 'Cyan'
+    } else {
+        Write-ArsenikKV -Key 'Sistem acik'     -Value 'okunamadi (ayrinti: kaantrace)' -ValueColor 'Amber'
+    }
+    if ($logon) {
+        Write-ArsenikKV -Key 'Windows oturumu' -Value ("{0}  (giris {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $logon)), $logon) -ValueColor 'Cyan'
+    }
+    Write-ArsenikKV -Key 'Bu terminal'         -Value ("{0}  (baslangic {1:HH:mm})" -f (& $formatSpan ($now - $shellProcess.StartTime)), $shellProcess.StartTime) -ValueColor 'Green'
+    Write-Host ''
+}
+
+# ==============================================================================
+#  GELISTIRICI, GUC & GUVENLIK KISAYOLLARI
+# ==============================================================================
+
+# Yonetici Terminali Ac (Mevcut dizini korur; PS7 veya PS5.1 tespit eder)
+function global:admin {
+    [CmdletBinding()]
+    param()
+    # Calisan kabugun kendi exe'si acilir. PATH'te aranan 'pwsh.exe', kullanicinin yazabildigi
+    # bir PATH klasorune birakilmis sahte bir pwsh.exe'yi yonetici olarak calistirabilirdi. ISE gibi
+    # -NoExit / -EncodedCommand almayan bir ana bilgisayarda bu surumun kendi kabugu kullanilir.
+    $hostExe = (Get-Process -Id $PID).Path
+    if (-not $hostExe -or [System.IO.Path]::GetFileName($hostExe) -notin @('pwsh.exe', 'powershell.exe')) {
+        $hostExe = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
+    }
+    # Tek tirnak KACISLANIR ve komut Base64 gecer: icinde ' veya bosluk olan bir dizin
+    # (orn. "D:\Kaan's Proje") komutu bozamaz ve kod calistirmaya donusturemez.
+    $command = "Set-Location -LiteralPath '{0}'" -f $PWD.Path.Replace("'", "''")
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($command))
+    try {
+        Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList @('-NoExit', '-EncodedCommand', $encoded) -ErrorAction Stop
+    } catch {
+        Write-Warning "Yonetici terminali acilamadi (UAC onayi verilmemis olabilir): $($_.Exception.Message)"
+    }
+}
+
+function global:sudo {
+    # Windows 11 24H2'nin kendi sudo'su bir komutu yonetici olarak calistirir; bu tanim onu eziyor ve
+    # argumanlari yutuyordu. Komut verilmisse yerel sudo.exe (yalniz System32'deki; PATH'te aranan bir
+    # sudo.exe kullanicinin yazabildigi bir klasorden gelebilirdi) aynen calistirilir. Komutsuz ya da
+    # sudo.exe yoksa eskisi gibi yonetici penceresi acilir.
+    $nativeSudo = Get-KaanProfileNativeSudo
+    if ($args.Count -gt 0 -and $nativeSudo) {
+        & $nativeSudo @args
+        return
+    }
+    if ($args.Count -gt 0) {
+        Write-Host "  [!] Windows sudo bu sistemde yok; komut calistirilmadi. Yonetici penceresi aciliyor (komut icin: yukselt <komut>)." -ForegroundColor Yellow
+    }
+    admin
+}
+
+function global:Get-KaanProfileNativeSudo {
+    <#
+    .SYNOPSIS
+        Windows 11'in yerel sudo.exe yolu (System32), yoksa $null.
+    #>
+    [CmdletBinding()]
+    param()
+    $path = Join-Path $env:SystemRoot 'System32\sudo.exe'
+    if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+    return $null
+}
+
+function global:su   { admin }
+
+function global:yukselt {
+    <#
+    .SYNOPSIS
+        Bir profil komutunu yeni bir YONETICI penceresinde calistirir (UAC onayi ister).
+    .DESCRIPTION
+        Komut adi yalniz bu profilde tanimli bir fonksiyon olabilir. Arguman metni birlestirilip
+        calistirilmaz: her arguman tek tirnakli sabit olarak gecirilir (icindeki ' ikilenir);
+        yalniz -Ad bicimindeki parametre adlari oldugu gibi kalir. Komut satiri -EncodedCommand
+        ile tasinir, boylece kabuk ayristirmasi araya giremez.
+    .EXAMPLE
+        yukselt mmcss-ayar
+    .EXAMPLE
+        yukselt token-koru -DryRun
+    #>
+    # [Parameter] ozniteligi fonksiyonu zaten gelismis yapar; [CmdletBinding()] bunu yalniz acikca yazar
+    [CmdletBinding()]
+    param(
+        # Tab: bu profilin tanimladigi komutlar (yukselt yalniz bunlari calistirir)
+        [Parameter(Mandatory = $true, Position = 0)]
+        [ArgumentCompleter({
+            param($commandName, $parameterName, $wordToComplete)
+            $null = $commandName, $parameterName
+            $profileFile = (Get-Command -Name yukselt -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock.File
+            Get-Command -Name "$wordToComplete*" -CommandType Function -ErrorAction Ignore |
+                Where-Object { $_.ScriptBlock.File -eq $profileFile -and $_.Name -cmatch '^[A-Za-z][A-Za-z0-9_-]*$' } |
+                ForEach-Object { $_.Name } | Sort-Object -Unique
+        })]
+        [string]$Komut,
+
+        [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
+        [string[]]$Argumanlar
+    )
+
+    if ($Komut -cnotmatch '^[A-Za-z][A-Za-z0-9_-]*$' -or -not (Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue)) {
+        Write-Host "  [!] '$Komut' bu profilde tanimli bir komut degil." -ForegroundColor Yellow
+        return
+    }
+
+    $literal = { param([string]$Value) "'" + $Value.Replace("'", "''") + "'" }
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    $root = Get-KaanUtilRoot
+    if ($root) { $parts.Add('$env:KAANUTIL_HOME = ' + (& $literal $root) + ';') }
+    $parts.Add('& ' + (& $literal $Komut))
+    foreach ($argument in @($Argumanlar)) {
+        if ([string]::IsNullOrEmpty($argument)) { continue }
+        if ($argument -cmatch '^-[A-Za-z][A-Za-z0-9]*:?$') { $parts.Add($argument) } else { $parts.Add((& $literal $argument)) }
+    }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($parts -join ' ')))
+    $shell = (Get-Process -Id $PID).Path
+
+    try {
+        Start-Process -FilePath $shell -Verb RunAs -ArgumentList @('-NoExit', '-EncodedCommand', $encoded) -ErrorAction Stop | Out-Null
+        Write-Host "  [OK] '$Komut' yonetici penceresinde baslatildi." -ForegroundColor Green
+    } catch {
+        Write-KaanProfileTrace -Scope "Elevation" -Message "yukselt ${Komut}: $($_.Exception.Message)"
+        Write-Host "  [!] Yonetici penceresi acilamadi (UAC reddedildi veya engellendi)." -ForegroundColor Yellow
+    }
+}
+
+# [WAU] Winget & Windows Update Otomatik Guncelleme Yoneticisi
+
+function global:sistem-saglik {
+    <#
+    .SYNOPSIS
+        Salt-okunur Windows 10/11 sistem, guvenlik, disk ve donanim uyumluluk saglik panosu.
+    #>
+    [CmdletBinding()]
+    param(
+        [switch]$Deep,
+        [switch]$Json
+    )
+
+    if (-not $Json -and -not $global:ArsenikUiLoaded) {
+        $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
+        if (Test-Path -LiteralPath $uiPath) { . $uiPath }
+    }
+
+    $cv = $null
+    try { $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue } catch { $null = $_ }
+    $buildStr = if ($cv) { "$($cv.CurrentBuildNumber).$($cv.UBR)" } else { [string][Environment]::OSVersion.Version.Build }
+    $dispVer = if ($cv -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } else { '-' }
+    $pendingReboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                     (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+
+    $firmwareType = if ($env:firmware_type) { [string]$env:firmware_type } else { 'Bilinmiyor' }
+    $bootPartStyle = 'Bilinmiyor'
+    try {
+        $bootDisk = Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.IsBoot -eq $true } | Select-Object -First 1
+        if ($bootDisk -and $bootDisk.PartitionStyle) { $bootPartStyle = [string]$bootDisk.PartitionStyle }
+    } catch { $null = $_ }
+
+    $secureBoot = 'N/A'
+    try { $secureBoot = [string](Confirm-SecureBootUEFI) } catch { $secureBoot = 'N/A' }
+    $tpmText = 'N/A'
+    try {
+        $tpm = Get-Tpm -ErrorAction SilentlyContinue
+        if ($tpm) { $tpmText = "Present=$($tpm.TpmPresent) Ready=$($tpm.TpmReady)" }
+    } catch { $null = $_ }
+    $vtx = 'N/A'
+    try {
+        $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($cpu) { $vtx = [string]$cpu.VirtualizationFirmwareEnabled }
+    } catch { $null = $_ }
+
+    $wslInstalled = $false
+    try {
+        $wslSvc = Get-Service -Name 'WSLService', 'LxssManager' -ErrorAction SilentlyContinue
+        $wslReg = Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss'
+        $wslInstalled = ($null -ne $wslSvc) -or $wslReg
+    } catch { $null = $_ }
+    $wslVtxMismatch = ($vtx -eq 'False' -and $wslInstalled)
+
+    $brokenWmicTasks = @()
+    try {
+        $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })
+        foreach ($tk in $tasks) {
+            foreach ($act in @($tk.Actions)) {
+                $exec = if ($act.Execute) { [string]$act.Execute } else { '' }
+                $arg = if ($act.Arguments) { [string]$act.Arguments } else { '' }
+                if ($exec -match '(?i)(^|\\)wmic(\.exe)?$|CheckStatus\.bat$' -or $arg -match '(?i)CheckStatus\.bat') {
+                    $brokenWmicTasks += ($tk.TaskPath + $tk.TaskName)
+                    break
+                }
+            }
+        }
+    } catch { $null = $_ }
+
+    $badPnp = @()
+    try { $badPnp = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' }) } catch { $null = $_ }
+    $stoppedAuto = @()
+    try { $stoppedAuto = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' -and $_.DelayedAutoStart -ne $true }) } catch { $null = $_ }
+
+    $trimText = 'Bilinmiyor'
+    try {
+        $fs = (fsutil behavior query DisableDeleteNotify 2>$null | Select-Object -First 1)
+        if ($fs) { $trimText = $fs.Trim() }
+    } catch { $null = $_ }
+
+    $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
+    $freeGb = if ($sysDrive) { [math]::Round($sysDrive.Free / 1GB, 1) } else { 0.0 }
+    $tempMb = 0.0
+    try {
+        $tSum = (Get-ChildItem -LiteralPath $env:TEMP -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        if ($tSum) { $tempMb = [math]::Round($tSum / 1MB, 1) }
+    } catch { $null = $_ }
+
+    $deepChecks = $null
+    if ($Deep) {
+        $dism = (dism /online /cleanup-image /checkhealth 2>&1 | Select-String -Pattern 'corruption|bozulma|successfully|basariyla' | Select-Object -First 1)
+        $wmi = (winmgmt /verifyrepository 2>&1 | Select-Object -First 1)
+        $deepChecks = [ordered]@{
+            DismCheckHealth = if ($dism) { $dism.ToString().Trim() } else { 'Tamamlandi' }
+            WmiRepository   = if ($wmi) { $wmi.ToString().Trim() } else { 'Tamamlandi' }
+        }
+    }
+
+    if ($Json) {
+        $reportObj = [ordered]@{
+            DisplayVersion          = $dispVer
+            Build                   = $buildStr
+            PendingReboot           = [bool]$pendingReboot
+            FirmwareType            = $firmwareType
+            BootPartitionStyle      = $bootPartStyle
+            SecureBoot              = $secureBoot
+            Tpm                     = $tpmText
+            VirtualizationEnabled   = $vtx
+            WslVtxMismatch          = [bool]$wslVtxMismatch
+            FreeDiskGB              = $freeGb
+            TempMB                  = $tempMb
+            TrimStatus              = $trimText
+            ProblemPnpCount         = $badPnp.Count
+            StoppedAutoServiceCount = $stoppedAuto.Count
+            BrokenWmicTaskCount     = $brokenWmicTasks.Count
+            DeepChecks              = $deepChecks
+        }
+        return ($reportObj | ConvertTo-Json -Depth 4)
+    }
+
+    Write-ArsenikBanner -Title 'SISTEM SAGLIK | Uyumluluk & Donanim Denetimi' -Subtitle ("Surum {0} | Derleme {1}" -f $dispVer, $buildStr) -Accent 'Cyan'
+    Write-ArsenikSection -Title 'PLATFORM & GUVENLIK' -Accent 'Blue'
+    Write-ArsenikKV -Key 'Bekleyen Yeniden Baslat' -Value $(if ($pendingReboot) { 'EVET' } else { 'Hayir' }) -ValueColor $(if ($pendingReboot) { 'Amber' } else { 'Green' })
+    Write-ArsenikKV -Key 'Firmware / Disk Stili'   -Value ("{0} / {1}" -f $firmwareType, $bootPartStyle) -ValueColor $(if ($firmwareType -eq 'UEFI' -and $bootPartStyle -eq 'GPT') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Secure Boot'             -Value $secureBoot -ValueColor $(if ($secureBoot -eq 'True') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'TPM 2.0'                 -Value $tpmText -ValueColor $(if ($tpmText -like '*Ready=True*') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'CPU Sanallastirma (VT)'  -Value $vtx -ValueColor $(if ($vtx -eq 'True') { 'Green' } else { 'Amber' })
+    if ($wslVtxMismatch) {
+        Write-ArsenikKV -Key 'WSL / VT-x Uyarisi'  -Value "BIOS'ta Intel VT-x/AMD-V kapali (UEFI girisi: shutdown /r /fw /t 0)" -ValueColor 'Amber'
+    }
+    Write-ArsenikSectionEnd
+
+    Write-ArsenikSection -Title 'DISK, SURUCU & SERVISLER' -Accent 'Purple'
+    Write-ArsenikKV -Key 'C: Bos Alan'             -Value ("{0} GB" -f $freeGb) -ValueColor $(if ($freeGb -ge 30) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Kullanici TEMP Boyutu'   -Value ("{0} MB" -f $tempMb) -ValueColor $(if ($tempMb -lt 1024) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'SSD TRIM'                -Value $trimText -ValueColor $(if ($trimText -match '=\s*0') { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Sorunlu PnP Aygiti'      -Value ([string]$badPnp.Count) -ValueColor $(if ($badPnp.Count -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Durmus Otomatik Servis'  -Value ([string]$stoppedAuto.Count) -ValueColor $(if ($stoppedAuto.Count -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Kirik wmic Gorevi'       -Value ([string]$brokenWmicTasks.Count) -ValueColor $(if ($brokenWmicTasks.Count -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikSectionEnd
+
+    if ($Deep -and $null -ne $deepChecks) {
+        Write-ArsenikSection -Title 'DERIN KONTROL (-Deep)' -Accent 'Cyan'
+        Write-ArsenikKV -Key 'DISM CheckHealth' -Value $deepChecks.DismCheckHealth -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'WMI Deposu'       -Value $deepChecks.WmiRepository -ValueColor 'Cyan'
+        Write-ArsenikSectionEnd
+    }
+    Write-Host ''
+}
+

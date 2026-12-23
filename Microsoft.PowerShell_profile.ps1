@@ -226,6 +226,27 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
             }
             if (Test-Path 'Function:\Sync-ArsenikUserEnv') { Sync-ArsenikUserEnv }
 
+            # Deferred Gitignored Local Plugins Loader (0ms no-op when local\ does not exist)
+            if ($global:ArsenikProfileRoot) {
+                $localPluginsDir = [System.IO.Path]::Combine($global:ArsenikProfileRoot, 'local')
+                if ([System.IO.Directory]::Exists($localPluginsDir)) {
+                    try {
+                        $localPluginFiles = [System.IO.Directory]::GetFiles($localPluginsDir, '*.ps1', [System.IO.SearchOption]::TopDirectoryOnly)
+                        [Array]::Sort($localPluginFiles, [StringComparer]::OrdinalIgnoreCase)
+                        foreach ($lpFile in $localPluginFiles) {
+                            try {
+                                . $lpFile
+                                Write-ArsenikTrace 'LocalPlugin' ("Loaded: " + [System.IO.Path]::GetFileName($lpFile))
+                            } catch {
+                                Write-ArsenikTrace 'LocalPlugin' ("Failed (" + [System.IO.Path]::GetFileName($lpFile) + "): " + $_.Exception.Message)
+                            }
+                        }
+                    } catch {
+                        Write-ArsenikTrace 'LocalPlugin' ("Directory scan failed: " + $_.Exception.Message)
+                    }
+                }
+            }
+
             # Deferred ServicePointManager Tuning (avoids synchronous System.Net JIT on startup)
             if ($PSVersionTable.PSVersion.Major -le 5) {
                 try {
@@ -571,11 +592,11 @@ $global:ArsenikStubs = @{
         'bufferbloat', 'hiz-capraz', 'speedtest', 'librespeed', 'pingzero',
         'fast', 'dnstest', 'dnsleak', 'nextdns-durum', 'flushdns',
         'ports', 'killport', 'findport',
-        'myip', 'ytd', 'ytmp3',
+        'myip',
         'waveform',
         'dpi', 'dpi-durum', 'sansur-tara', 'dpi-tara', 'dpi-baslat', 'dpi-durdur'
     )
-    'tools'    = @('freellm', 'ai')
+    'tools'    = @('arsenik-eklenti', 'Get-ArsenikLocalPlugin', 'Invoke-ArsenikLocalPluginLoad')
     'help'     = @('yardim')
 }
 $script:stubs = $global:ArsenikStubs
@@ -634,8 +655,6 @@ function global:ports { if ($MyInvocation.ExpectingInput) { $input | Invoke-Arse
 function global:killport { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'killport' $args } else { Invoke-ArsenikLazy 'network' 'killport' $args } }
 function global:findport { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'findport' $args } else { Invoke-ArsenikLazy 'network' 'findport' $args } }
 function global:myip { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'myip' $args } else { Invoke-ArsenikLazy 'network' 'myip' $args } }
-function global:ytd { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'ytd' $args } else { Invoke-ArsenikLazy 'network' 'ytd' $args } }
-function global:ytmp3 { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'ytmp3' $args } else { Invoke-ArsenikLazy 'network' 'ytmp3' $args } }
 function global:waveform { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'waveform' $args } else { Invoke-ArsenikLazy 'network' 'waveform' $args } }
 function global:dpi { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi' $args } else { Invoke-ArsenikLazy 'network' 'dpi' $args } }
 function global:dpi-durum { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi-durum' $args } else { Invoke-ArsenikLazy 'network' 'dpi-durum' $args } }
@@ -643,8 +662,9 @@ function global:sansur-tara { if ($MyInvocation.ExpectingInput) { $input | Invok
 function global:dpi-tara { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi-tara' $args } else { Invoke-ArsenikLazy 'network' 'dpi-tara' $args } }
 function global:dpi-baslat { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi-baslat' $args } else { Invoke-ArsenikLazy 'network' 'dpi-baslat' $args } }
 function global:dpi-durdur { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi-durdur' $args } else { Invoke-ArsenikLazy 'network' 'dpi-durdur' $args } }
-function global:freellm { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'freellm' $args } else { Invoke-ArsenikLazy 'tools' 'freellm' $args } }
-function global:ai { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'ai' $args } else { Invoke-ArsenikLazy 'tools' 'ai' $args } }
+function global:arsenik-eklenti { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'arsenik-eklenti' $args } else { Invoke-ArsenikLazy 'tools' 'arsenik-eklenti' $args } }
+function global:Get-ArsenikLocalPlugin { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'Get-ArsenikLocalPlugin' $args } else { Invoke-ArsenikLazy 'tools' 'Get-ArsenikLocalPlugin' $args } }
+function global:Invoke-ArsenikLocalPluginLoad { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'Invoke-ArsenikLocalPluginLoad' $args } else { Invoke-ArsenikLazy 'tools' 'Invoke-ArsenikLocalPluginLoad' $args } }
 
 # Fast Global Aliases for Turkish-char / Hyphen Variants (Zero Function Parse Overhead)
 $script:arsenikAliases = @{

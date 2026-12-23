@@ -1,7 +1,7 @@
 ﻿# ==============================================================================
 #  ARSENIK CLI - PORTABLE INSTALLER, UPDATER & UNINSTALLER (PS 5.1 & PS 7+)
-#  Repo: https://github.com/sanjarkola-collab/arsenik-cli
-#  Safe by default: creates backup, enforces UTF-8 BOM, validates AST, zero iex
+#  Safe by default: fail-closed SHA-256 verification, backup, UTF-8 BOM, AST
+#  check, zero iex. Local plugins under local\ are never modified or deleted.
 # ==============================================================================
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -9,8 +9,9 @@ param(
     [switch]$Uninstall,
     [switch]$NoBackup,
     [switch]$DryRun,
-    [string]$Repo = 'sanjarkola-collab/arsenik-cli',
-    [string]$Branch = 'main'
+    [string]$Repo = $env:ARSENIK_REPO,
+    [string]$Version = $(if (-not [string]::IsNullOrWhiteSpace($env:ARSENIK_VERSION)) { $env:ARSENIK_VERSION } else { 'latest' }),
+    [switch]$SkipIntegrityCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,11 +37,11 @@ if ($isSim) {
 Write-Host ''
 
 # ------------------------------------------------------------------------------
-#  UNINSTALL MODE
+#  UNINSTALL MODE (preserves gitignored local\ plugins)
 # ------------------------------------------------------------------------------
 if ($Uninstall) {
     if ($isSim) {
-        Write-Host '  [SIM] Arsenik profil dosyalari kaldirilacak ve varsa son yedek geri yuklenecek.' -ForegroundColor Yellow
+        Write-Host '  [SIM] Arsenik profil dosyalari kaldirilacak (local\ korunur) ve varsa son yedek geri yuklenecek.' -ForegroundColor Yellow
         return
     }
     if (-not $PSCmdlet.ShouldProcess($ps5Dir, 'Arsenik CLI kaldir')) { return }
@@ -79,12 +80,12 @@ if ($Uninstall) {
             }
         }
     }
-    Write-Host '  [OK] Arsenik CLI kaldirildi.' -ForegroundColor Green
+    Write-Host '  [OK] Arsenik CLI kaldirildi (local\ eklentileri korundu).' -ForegroundColor Green
     return
 }
 
 # ------------------------------------------------------------------------------
-#  SOURCE RESOLUTION (Local Repo vs GitHub Zip Bootstrap)
+#  SOURCE RESOLUTION (Local Repo vs Verified GitHub Release Artifact)
 # ------------------------------------------------------------------------------
 $tempBootstrap = $null
 $sourceRoot = $null
@@ -95,26 +96,80 @@ if ((Test-Path -LiteralPath (Join-Path $localRoot 'Microsoft.PowerShell_profile.
     $sourceRoot = (Resolve-Path -LiteralPath $localRoot).Path
     Write-Host ('  [+] Yerel kaynak bulundu: {0}' -f $sourceRoot) -ForegroundColor Green
 } else {
-    $tempBootstrap = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_bootstrap_' + [System.Guid]::NewGuid().ToString('N'))
-    $zipPath = Join-Path $tempBootstrap 'repo.zip'
-    $extractDir = Join-Path $tempBootstrap 'src'
-    $zipUrl = "https://github.com/$Repo/archive/refs/heads/$Branch.zip"
+    if ([string]::IsNullOrWhiteSpace($Repo)) {
+        throw "Uzak kurulum icin -Repo 'owner/repo' parametresi veya ARSENIK_REPO ortam degiskeni gereklidir."
+    }
+    if ($Repo -cnotmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
+        throw "Gecersiz -Repo degeri: '$Repo' (beklenen bicim: owner/repo)."
+    }
+    if ([string]::IsNullOrWhiteSpace($Version) -or $Version -cnotmatch '^(latest|v[0-9A-Za-z._-]{1,64})$' -or $Version.Contains('..')) {
+        throw "Gecersiz -Version degeri: '$Version' (beklenen: 'latest' veya 'v<surum>')."
+    }
 
-    Write-Host ('  [*] GitHub deposu indiriliyor: {0}' -f $zipUrl) -ForegroundColor Cyan
+    $releaseBase = if ($Version -ceq 'latest') {
+        "https://github.com/$Repo/releases/latest/download"
+    } else {
+        "https://github.com/$Repo/releases/download/" + [System.Uri]::EscapeDataString($Version)
+    }
+    $zipUrl = "$releaseBase/arsenik-cli.zip"
+    $checksumUrl = "$releaseBase/release-checksums.txt"
+
+    $tempBootstrap = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_bootstrap_' + [System.Guid]::NewGuid().ToString('N'))
+    $zipPath = Join-Path $tempBootstrap 'arsenik-cli.zip'
+    $extractDir = Join-Path $tempBootstrap 'src'
+
+    Write-Host ('  [*] Surum paketi indiriliyor ({0}): {1}' -f $Version, $zipUrl) -ForegroundColor Cyan
     if (-not $isSim) {
         $null = New-Item -Path $tempBootstrap -ItemType Directory -Force
         Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+        $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToUpperInvariant()
+
+        if ($SkipIntegrityCheck) {
+            Write-Warning ("SHA-256 dogrulamasi atlandi (-SkipIntegrityCheck). Indirilen SHA-256: $actualHash")
+        } else {
+            $expectedHash = $null
+            try {
+                $checksumResp = Invoke-WebRequest -Uri $checksumUrl -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
+                $checksumText = if ($checksumResp.Content -is [byte[]]) {
+                    [System.Text.Encoding]::UTF8.GetString($checksumResp.Content)
+                } else {
+                    [string]$checksumResp.Content
+                }
+                foreach ($line in ($checksumText -split "`r?`n")) {
+                    if ([regex]::IsMatch($line, '^\s*([0-9A-Fa-f]{64})\s+\*?arsenik-cli\.zip\s*$', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
+                        $m = [regex]::Match($line, '^\s*([0-9A-Fa-f]{64})\s+\*?arsenik-cli\.zip\s*$', [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+                        $expectedHash = $m.Groups[1].Value.ToUpperInvariant()
+                        break
+                    }
+                }
+            } catch {
+                if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
+                throw "GUVENLIK: release-checksums.txt indirilemedi ($checksumUrl): $($_.Exception.Message). Fail-closed ilkesi geregi kurulum durduruldu."
+            }
+
+            if ([string]::IsNullOrWhiteSpace($expectedHash)) {
+                if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
+                throw "GUVENLIK: release-checksums.txt icinde arsenik-cli.zip icin gecerli SHA-256 satiri bulunamadi. Fail-closed ilkesi geregi kurulum durduruldu."
+            }
+            if ($actualHash -cne $expectedHash) {
+                if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue }
+                throw "GUVENLIK IHLALI: Indirilen arsenik-cli.zip SHA-256 uyusmazligi! Beklenen=$expectedHash, Bulunan=$actualHash"
+            }
+            Write-Host ('  [OK] SHA-256 dogrulandi: {0}...' -f $actualHash.Substring(0, 16)) -ForegroundColor Green
+        }
+
         Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
         $entryMatch = Get-ChildItem -LiteralPath $extractDir -Filter 'Microsoft.PowerShell_profile.ps1' -Recurse -File |
             Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'subsystems\core.ps1') } |
             Select-Object -First 1
         if (-not $entryMatch) {
-            throw "Indirilen arsivde Arsenik profil dosyalari bulunamadi."
+            throw "Indirilen surum arsivinde Arsenik profil dosyalari bulunamadi."
         }
         $sourceRoot = $entryMatch.DirectoryName
-        Write-Host ('  [+] Arşiv acildi: {0}' -f $sourceRoot) -ForegroundColor Green
+        Write-Host ('  [+] Arsiv acildi: {0}' -f $sourceRoot) -ForegroundColor Green
     } else {
-        Write-Host ('  [SIM] Indirilecek arsiv: {0}' -f $zipUrl) -ForegroundColor Yellow
+        Write-Host ('  [SIM] Indirilecek surum arsivi: {0}' -f $zipUrl) -ForegroundColor Yellow
+        Write-Host ('  [SIM] Dogrulanacak checksum   : {0}' -f $checksumUrl) -ForegroundColor Yellow
     }
 }
 
@@ -126,7 +181,7 @@ try {
         $sameAsPs5 = [string]::Equals($normSrc, $normDst, [System.StringComparison]::OrdinalIgnoreCase)
     }
 
-    # 1. Backup existing files
+    # 1. Backup existing files (never touches local\)
     if (-not $NoBackup -and -not $isSim -and -not $sameAsPs5) {
         $hasExisting = (Test-Path -LiteralPath (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1')) -or
                        (Test-Path -LiteralPath (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1'))
@@ -148,7 +203,7 @@ try {
         }
     }
 
-    # 2. Install files
+    # 2. Install files (local\ is never overwritten or deleted)
     if ($isSim) {
         Write-Host ('  [SIM] Kurulum dizinleri hazirlanacak: {0} ve {1}' -f $ps5Dir, $ps7Dir) -ForegroundColor Yellow
     } else {
@@ -161,7 +216,7 @@ try {
                 $srcFile = Join-Path $sourceRoot $f
                 if (Test-Path -LiteralPath $srcFile) { Copy-Item -LiteralPath $srcFile -Destination (Join-Path $ps5Dir $f) -Force }
             }
-            foreach ($dirName in @('subsystems', 'ps7', 'Tests')) {
+            foreach ($dirName in @('subsystems', 'ps7', 'Tests', 'examples')) {
                 $srcDir = Join-Path $sourceRoot $dirName
                 if (Test-Path -LiteralPath $srcDir) {
                     $dstDir = Join-Path $ps5Dir $dirName
@@ -180,14 +235,14 @@ try {
             }
         }
 
-        # Enforce UTF-8 BOM & Verify AST on all installed .ps1 files
+        # Enforce UTF-8 BOM & Verify AST on all installed .ps1 files (recursive for modular subsystems)
         $utf8Bom = [System.Text.UTF8Encoding]::new($true)
         $installedScripts = @(
             (Join-Path $ps5Dir 'profile.ps1'),
             (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'),
             (Join-Path $ps7Dir 'profile.ps1'),
             (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1')
-        ) + @(Get-ChildItem -LiteralPath (Join-Path $ps5Dir 'subsystems') -Filter '*.ps1' -File | Select-Object -ExpandProperty FullName)
+        ) + @(Get-ChildItem -LiteralPath (Join-Path $ps5Dir 'subsystems') -Filter '*.ps1' -Recurse -File | Select-Object -ExpandProperty FullName)
 
         $astErrCount = 0
         foreach ($scriptPath in $installedScripts) {
@@ -220,8 +275,7 @@ try {
             @{ Cmd = 'rg.exe';             Id = 'BurntSushi.ripgrep.MSVC' },
             @{ Cmd = 'fd.exe';             Id = 'sharkdp.fd' },
             @{ Cmd = 'speedtest.exe';      Id = 'Ookla.Speedtest.CLI' },
-            @{ Cmd = 'librespeed-cli.exe'; Id = 'LibreSpeed.librespeed-cli' },
-            @{ Cmd = 'yt-dlp.exe';         Id = 'yt-dlp.yt-dlp' }
+            @{ Cmd = 'librespeed-cli.exe'; Id = 'LibreSpeed.librespeed-cli' }
         )
         $wingetCmd = Get-Command winget.exe -ErrorAction SilentlyContinue
         if (-not $wingetCmd) {
@@ -244,7 +298,7 @@ try {
     Write-Host ''
     Write-Host '  [TAMAMLANDI] Arsenik CLI kurulumu hazir!' -ForegroundColor Green
     Write-Host '  Etkinlestirmek icin terminali yeniden baslatin veya yazin: reload-profile' -ForegroundColor Cyan
-    Write-Host '  Komut rehberi icin: yardim   |   Ag testi icin: hiz-capraz' -ForegroundColor DarkGray
+    Write-Host '  Komut rehberi icin: yardim   |   Yerel eklentiler: arsenik-eklenti list' -ForegroundColor DarkGray
     Write-Host ''
 } finally {
     if ($tempBootstrap -and (Test-Path -LiteralPath $tempBootstrap)) {

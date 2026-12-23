@@ -59,7 +59,7 @@ function global:Describe {
     if ($Tier -gt 0) { $script:CurrentTier = $Tier }
     if (-not [string]::IsNullOrWhiteSpace($Feature)) { $script:CurrentFeature = $Feature }
 
-    Write-Host ('`n=== [Tier {0}] {1} ===' -f $script:CurrentTier, $Name) -ForegroundColor Cyan
+    Write-Host ("`n=== [Tier {0}] {1} ===" -f $script:CurrentTier, $Name) -ForegroundColor Cyan
 
     try {
         & $ScriptBlock

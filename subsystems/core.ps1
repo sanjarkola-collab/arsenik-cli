@@ -315,10 +315,10 @@ function global:Import-KaanProfileFunction {
         'bufferbloat'='network'; 'hiz-capraz'='network'; 'hizcapraz'='network'; '-hiz-capraz'='network'; 'speedtest'='network'; 'librespeed'='network'; 'pingzero'='network';
         'fast'='network'; 'dnstest'='network'; 'dns-test'='network'; 'dnsleak'='network'; 'dns'='network'; 'dnsleaktest'='network'; 'flushdns'='network'; 'dns-temizle'='network'; 'nextdns-durum'='network';
         'ports'='network'; 'portlar'='network'; 'acik-portlar'='network'; 'suphe'='network'; 'killport'='network'; 'findport'='network';
-        'myip'='network'; 'benim-ip'='network'; 'ytd'='network'; 'ytmp3'='network';
+        'myip'='network'; 'benim-ip'='network';
         'waveform'='network'; 'waveform-cli'='network'; 'waveform-test'='network';
         'dpi'='network'; 'dpi-durum'='network'; 'sansur-tara'='network'; 'dpi-tara'='network'; 'dpi-baslat'='network'; 'dpi-durdur'='network';
-        'freellm'='tools'; 'ai'='tools';
+        'arsenik-eklenti'='tools'; 'get-arseniklocalplugin'='tools'; 'invoke-arseniklocalpluginload'='tools';
         'yardim'='help'
     }
 

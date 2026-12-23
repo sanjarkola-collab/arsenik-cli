@@ -50,7 +50,7 @@ $targetFiles = @(
     (Join-Path $root 'Microsoft.PowerShell_profile.ps1'),
     (Join-Path $root 'profile.ps1'),
     (Join-Path $ps7Root 'Microsoft.PowerShell_profile.ps1')
-) + @(Get-ChildItem -Path (Join-Path $root 'subsystems') -Filter '*.ps1' | ForEach-Object { $_.FullName })
+) + @(Get-ChildItem -Path (Join-Path $root 'subsystems') -Filter '*.ps1' -Recurse -File | ForEach-Object { $_.FullName })
 
 $astFailures = 0
 $astDetails = @()
