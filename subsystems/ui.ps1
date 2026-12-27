@@ -3,7 +3,9 @@
 #  Clean, borderless Tokyo Night / Arsenik Night typography & micro-widgets
 # ==============================================================================
 
-if ($global:ArsenikUiLoaded) { return }
+$script:curTheme  = if (Test-Path -LiteralPath 'Variable:\global:ArsenikTheme')  { Get-Variable -Name 'ArsenikTheme'  -Scope Global -ValueOnly } else { $null }
+$script:curGlyphs = if (Test-Path -LiteralPath 'Variable:\global:ArsenikGlyphs') { Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly } else { $null }
+if ($global:ArsenikUiLoaded -and ($script:curTheme -is [System.Collections.IDictionary]) -and $script:curTheme.Count -gt 0 -and ($script:curGlyphs -is [System.Collections.IDictionary]) -and $script:curGlyphs.Count -gt 0) { return }
 $global:ArsenikUiLoaded = $true
 
 $script:ArsenikEsc = [char]0x1b

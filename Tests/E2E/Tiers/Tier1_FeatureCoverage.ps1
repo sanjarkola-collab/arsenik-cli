@@ -2019,3 +2019,122 @@ Describe 'Feature 28: Sistem-Saglik & NextDNS-Durum' -Tier 1 -Feature 'Health-An
         Assert-Match -Actual $result.StdOut -Pattern 'ND_OFF_OK:True'
     }
 }
+
+# ------------------------------------------------------------------------------
+# Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance
+# ------------------------------------------------------------------------------
+Describe 'Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance' -Tier 1 -Feature 'Runtime-Hardening' {
+    It 'F29.1: Ensure-ArsenikFastBench compiles cleanly on both PS 5.1 and PS 7+ and guards invalid arguments' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $ok = Ensure-ArsenikFastBench
+            $zeroEmpty = [ArsenikFastBenchV2]::MeasureMbps($null, @('https://example.invalid'), 4, 0, 100, $false)
+            $client = New-ArsenikHttpClient -TimeoutSec 2
+            try {
+                $zeroWorkers = [ArsenikFastBenchV2]::MeasureMbps($client, @('https://example.invalid'), 0, 0, 100, $false)
+                $zeroDur = [ArsenikFastBenchV2]::MeasureMbps($client, @('https://example.invalid'), 2, 0, 0, $false)
+            } finally {
+                if ($client) { $client.Dispose() }
+            }
+            Write-Output ('FB_OK:' + ($ok -eq $true -and $zeroEmpty -eq 0.0 -and $zeroWorkers -eq 0.0 -and $zeroDur -eq 0.0))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'FB_OK:True'
+    }
+
+    It 'F29.2: Speed history targets LOCALAPPDATA (not repo root), honors override, and formats ISO-8601 under tr-TR' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            [System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('tr-TR')
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $null, 'Process')
+            $defaultPath = Get-ArsenikSpeedHistoryPath
+            $expectedSuffix = [System.IO.Path]::Combine('KaanUtil', 'data', 'speed_history.jsonl')
+            $notRepo = -not $defaultPath.StartsWith($env:ARSENIK_TEST_ROOT, [StringComparison]::OrdinalIgnoreCase)
+            $endsExpected = $defaultPath.EndsWith($expectedSuffix, [StringComparison]::OrdinalIgnoreCase)
+
+            $tmpHist = Join-Path ([IO.Path]::GetTempPath()) ("arsenik_f29_hist_" + [guid]::NewGuid().ToString('N') + ".jsonl")
+            try {
+                [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $tmpHist, 'Process')
+                $ovrPath = Get-ArsenikSpeedHistoryPath
+                $ovrOk = ($ovrPath -eq $tmpHist)
+                $jsonLine = '{"Timestamp":"2026-12-27T14:05:00.1234567+03:00","Mode":"Quick","DownloadMbps":850.5,"UploadMbps":45.0,"PingMs":9.2,"Grade":"A"}'
+                [IO.File]::WriteAllText($tmpHist, $jsonLine + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+                $parsed = $jsonLine | ConvertFrom-Json
+                $fmtTs = Format-ArsenikHistoryTimestamp -Timestamp $parsed.Timestamp
+                $fmtDt = Format-ArsenikHistoryTimestamp -Timestamp ([DateTime]::new(2026, 4, 5, 9, 7, 0, [DateTimeKind]::Local))
+                $fmtNull = Format-ArsenikHistoryTimestamp -Timestamp $null
+                $histOut = (Show-ArsenikSpeedHistory -Last 5 6>&1 | Out-String)
+                $showOk = ($histOut -match '2026-12-27') -and ($fmtTs -cmatch '^2026-12-27 \d{2}:\d{2}$') -and ($fmtDt -eq '2026-04-05 09:07') -and ($fmtNull -eq '--')
+                Write-Output ('HIST_OK:' + ($notRepo -and $endsExpected -and $ovrOk -and $showOk))
+            } finally {
+                [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $null, 'Process')
+                Remove-Item -LiteralPath $tmpHist -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HIST_OK:True'
+    }
+
+    It 'F29.3: RFC 1035 DNS wire query builder and response parser handle A, CNAME+A, AAAA, NXDOMAIN, and truncated packets' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $q = ConvertTo-ArsenikDnsWireQuery -Domain 'google.com' -QueryType 1
+            $qOk = ($q.Length -eq 28 -and $q[2] -eq 0x01 -and $q[5] -eq 0x01 -and $q[12] -eq 6)
+
+            # Synthetic RFC 1035 response: 1 question (google.com) + 2 answers (CNAME + A 93.184.216.34)
+            $ms = [IO.MemoryStream]::new()
+            $ms.Write([byte[]]@(0x00,0x00, 0x81,0x80, 0x00,0x01, 0x00,0x02, 0x00,0x00, 0x00,0x00), 0, 12)
+            $ms.Write($q, 12, $q.Length - 12)
+            # Answer 1: pointer 0xC00C, TYPE=CNAME(5), CLASS=1, TTL=60, RDLEN=2, RDATA=0xC00C
+            $ms.Write([byte[]]@(0xC0,0x0C, 0x00,0x05, 0x00,0x01, 0x00,0x00,0x00,0x3C, 0x00,0x02, 0xC0,0x0C), 0, 14)
+            # Answer 2: pointer 0xC00C, TYPE=A(1), CLASS=1, TTL=60, RDLEN=4, RDATA=93.184.216.34
+            $ms.Write([byte[]]@(0xC0,0x0C, 0x00,0x01, 0x00,0x01, 0x00,0x00,0x00,0x3C, 0x00,0x04, 93,184,216,34), 0, 16)
+            $ipA = ConvertFrom-ArsenikDnsWireResponse -Bytes $ms.ToArray()
+            $ms.Dispose()
+
+            # NXDOMAIN (RCODE=3) and truncated packet must return $null safely
+            $nx = [byte[]]@(0x00,0x00, 0x81,0x83, 0x00,0x01, 0x00,0x01, 0x00,0x00, 0x00,0x00)
+            $nxRes = ConvertFrom-ArsenikDnsWireResponse -Bytes $nx
+            $truncRes = ConvertFrom-ArsenikDnsWireResponse -Bytes ([byte[]]@(0x00,0x01,0x02))
+            $badDomainThrew = $false
+            try { $null = ConvertTo-ArsenikDnsWireQuery -Domain 'bad domain.com' } catch { $badDomainThrew = $true }
+            Write-Output ('DNSWIRE_OK:' + ($qOk -and $ipA -eq '93.184.216.34' -and $null -eq $nxRes -and $null -eq $truncRes -and $badDomainThrew))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'DNSWIRE_OK:True'
+    }
+
+    It 'F29.4: Invoke-ArsenikOoklaEngine skips dead random4000x4000.jpg and hiz-capraz balances Write-ArsenikSection/End under -Quick' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $ooklaDef = (Get-Command -Name 'Invoke-ArsenikOoklaEngine').Definition
+            $noDeadJpg = -not $ooklaDef.Contains('random4000x4000.jpg')
+
+            $tmpHist = Join-Path ([IO.Path]::GetTempPath()) ("arsenik_f29_q_" + [guid]::NewGuid().ToString('N') + ".jsonl")
+            [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $tmpHist, 'Process')
+            try {
+                [IO.File]::WriteAllText($tmpHist, '{"Timestamp":"2026-12-27T12:00:00+03:00","Mode":"Quick","DownloadMbps":500.0,"UploadMbps":50.0,"PingMs":10.0,"Grade":"A"}' + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+                $script:secDepth = 0
+                $script:kvOutside = 0
+                $script:negDepth = 0
+                function global:Write-ArsenikSection { $null = $args; $script:secDepth++ }
+                function global:Write-ArsenikSectionEnd { $script:secDepth--; if ($script:secDepth -lt 0) { $script:negDepth++ } }
+                function global:Write-ArsenikKV { $null = $args; if ($script:secDepth -le 0) { $script:kvOutside++ } }
+                function global:Get-ArsenikNetworkContext { $null = $args; [pscustomobject]@{ ExternalIp='1.2.3.4'; ExternalIpv6=''; City='Istanbul'; Region='TR'; Country='TR'; ASN='AS1'; ISP='MockISP'; AdapterName='Eth0'; Medium='Ethernet'; LinkSpeed='1 Gbps'; LinkMbps=1000; LocalIp='192.168.1.2'; LocalIpCidr='192.168.1.2/24'; AllLocalIps=@(); Gateway='192.168.1.1'; AllGateways=@('192.168.1.1'); SystemDns='1.1.1.1'; AllSystemDns=@('1.1.1.1'); LocalDnsProxy=''; DohServers=@(); EgressDns='1.1.1.1'; EgressDnsPtr=''; DnsProvider='Cloudflare'; DnsProtocol='DOH'; DnsServerPoP=''; ColoIata='IST'; ColoCity='Istanbul'; ColoCountry='TR'; HttpProtocol='HTTP/2'; MtuBytes=1500; IPv6Enabled=$false; IPv6Address=$null } }
+                function global:Invoke-KaanProfileCloudflareSpeed { $null = $args; [pscustomobject]@{ Status='Success'; Engine='MockCF'; Colo='IST'; PingMs=9.5; JitterMs=0.8; PingSamples=10; DownloadMbps=600.0; UploadMbps=55.0; LoadedDownloadPingMs=12.0; LoadedUploadPingMs=14.0; DownloadDeltaMs=2.5; UploadDeltaMs=4.5; Grade='A+'; OfficialWaveformGrade='A+'; RateLimited=$false } }
+                function global:Invoke-ArsenikPingZeroEngine { $null = $args; [pscustomobject]@{ Status='Success'; BestAvgMs=12.0; BestP95Ms=14.0; BestHub='Riot TR'; JitterMs=1.2; GamingGrade='Kusursuz'; Targets=@() } }
+                $null = hiz-capraz -Quick -CooldownSec 0
+                Write-Output ("SEC_OK:" + ($noDeadJpg -and $script:secDepth -eq 0 -and $script:kvOutside -eq 0 -and $script:negDepth -eq 0 -and (Test-Path -LiteralPath $tmpHist)))
+            } finally {
+                [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $null, 'Process')
+                Remove-Item -LiteralPath $tmpHist -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'SEC_OK:True'
+    }
+}

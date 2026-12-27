@@ -335,7 +335,8 @@ public static class ArsenikFastBenchV2
 
     public static double MeasureMbps(HttpClient client, string[] urls, int workers, int warmupMs, int measureMs, bool appendRange)
     {
-        if (client == null || urls == null || urls.Length == 0) return 0.0;
+        if (client == null || urls == null || urls.Length == 0 || workers <= 0 || measureMs <= 0) return 0.0;
+        if (warmupMs < 0) warmupMs = 0;
         long measuredBytes = 0;
         int measuring = 0;
         using (var cts = new CancellationTokenSource(warmupMs + measureMs + 3000))
@@ -365,7 +366,7 @@ public static class ArsenikFastBenchV2
                                     int n;
                                     while ((n = await st.ReadAsync(buf, 0, buf.Length, cts.Token).ConfigureAwait(false)) > 0)
                                     {
-                                        if (Volatile.Read(ref measuring) == 1)
+                                        if (Interlocked.CompareExchange(ref measuring, 0, 0) == 1)
                                             Interlocked.Add(ref measuredBytes, n);
                                     }
                                 }
@@ -377,11 +378,11 @@ public static class ArsenikFastBenchV2
                     }
                 });
             }
-            Thread.Sleep(warmupMs);
+            if (warmupMs > 0) Thread.Sleep(warmupMs);
             var sw = Stopwatch.StartNew();
-            Volatile.Write(ref measuring, 1);
+            Interlocked.Exchange(ref measuring, 1);
             Thread.Sleep(measureMs);
-            Volatile.Write(ref measuring, 0);
+            Interlocked.Exchange(ref measuring, 0);
             sw.Stop();
             cts.Cancel();
             _lastWaitDiagnostic = string.Empty;
@@ -419,7 +420,11 @@ public static class ArsenikFastBenchV2
 }
 '@
     try {
-        Add-Type -TypeDefinition $fastCs -ReferencedAssemblies System.Net.Http -ErrorAction Stop
+        if ($PSVersionTable.PSEdition -eq 'Core') {
+            Add-Type -TypeDefinition $fastCs -ErrorAction Stop
+        } else {
+            Add-Type -TypeDefinition $fastCs -ReferencedAssemblies @('System.Net.Http') -ErrorAction Stop
+        }
         return [bool]('ArsenikFastBenchV2' -as [type])
     } catch {
         Write-KaanProfileTrace -Scope 'FastBench' -Message "ArsenikFastBenchV2 derlenemedi: $($_.Exception.Message)"
@@ -1571,6 +1576,12 @@ function global:Get-ArsenikNetworkContext {
         $cts = [System.Threading.CancellationTokenSource]::new($TimeoutMs)
         $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
         try {
+            if ($null -ne $Client.PSObject.Properties['DefaultRequestVersion'] -and $null -ne $Client.DefaultRequestVersion) {
+                $req.Version = $Client.DefaultRequestVersion
+            }
+            if ($null -ne $Client.PSObject.Properties['DefaultVersionPolicy'] -and $null -ne $Client.DefaultVersionPolicy) {
+                $req.VersionPolicy = $Client.DefaultVersionPolicy
+            }
             if ($AcceptJson) {
                 $null = $req.Headers.TryAddWithoutValidation('Accept', 'application/json')
             }
@@ -1838,24 +1849,14 @@ function global:Invoke-ArsenikOoklaEngine {
                     $jitt = [math]::Round(($diffs | Measure-Object -Average).Average, 1)
                 }
 
-                $dlSw = [System.Diagnostics.Stopwatch]::StartNew()
                 $dlBytes = 0
+                $dlEngine = 'Ookla sunucusu (ping) + Cloudflare (indirme)'
+                $dlSw = [System.Diagnostics.Stopwatch]::StartNew()
                 try {
-                    $dlData = $HttpClient.GetByteArrayAsync("$baseUrl/random4000x4000.jpg").GetAwaiter().GetResult()
+                    $dlData = $HttpClient.GetByteArrayAsync('https://speed.cloudflare.com/__down?bytes=25000000').GetAwaiter().GetResult()
                     $dlSw.Stop()
                     $dlBytes = $dlData.Length
                 } catch { $dlSw.Stop() }
-
-                $dlEngine = 'Ookla Dogrudan Altyapi'
-                if ($dlBytes -eq 0) {
-                    $dlSw = [System.Diagnostics.Stopwatch]::StartNew()
-                    try {
-                        $dlData = $HttpClient.GetByteArrayAsync('https://speed.cloudflare.com/__down?bytes=25000000').GetAwaiter().GetResult()
-                        $dlSw.Stop()
-                        $dlBytes = $dlData.Length
-                        $dlEngine = 'Ookla sunucusu (ping) + Cloudflare (indirme)'
-                    } catch { $dlSw.Stop() }
-                }
                 $dlMbps = if ($dlSw.Elapsed.TotalSeconds -gt 0 -and $dlBytes -gt 0) {
                     [math]::Round((($dlBytes * 8) / 1000000) / $dlSw.Elapsed.TotalSeconds, 2)
                 } else { $null }
@@ -2272,17 +2273,82 @@ function global:Invoke-ArsenikPingZeroEngine {
     }
 }
 
+function global:Get-ArsenikSpeedHistoryPath {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [switch]$ForRead
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($env:ARSENIK_SPEED_HISTORY_PATH)) {
+        return $env:ARSENIK_SPEED_HISTORY_PATH.Trim()
+    }
+
+    $localAppData = $env:LOCALAPPDATA
+    if ([string]::IsNullOrWhiteSpace($localAppData)) {
+        try { $localAppData = [System.Environment]::GetFolderPath('LocalApplicationData') } catch { $null = $_ }
+    }
+    if ([string]::IsNullOrWhiteSpace($localAppData)) {
+        $localAppData = [System.IO.Path]::GetTempPath()
+    }
+    $primaryFile = Join-Path (Join-Path (Join-Path $localAppData 'KaanUtil') 'data') 'speed_history.jsonl'
+
+    if ($ForRead -and -not [System.IO.File]::Exists($primaryFile)) {
+        try {
+            $legacyRoot = Get-KaanProfileRoot
+            if (-not [string]::IsNullOrWhiteSpace($legacyRoot)) {
+                $legacyFile = Join-Path (Join-Path $legacyRoot 'data') 'speed_history.jsonl'
+                if ([System.IO.File]::Exists($legacyFile)) {
+                    return $legacyFile
+                }
+            }
+        } catch { $null = $_ }
+    }
+
+    return $primaryFile
+}
+
+function global:Format-ArsenikHistoryTimestamp {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()]
+        [object]$Timestamp
+    )
+    if ($null -eq $Timestamp) { return '--' }
+    if ($Timestamp -is [DateTime]) {
+        $dtVal = if ($Timestamp.Kind -eq [DateTimeKind]::Utc) { $Timestamp.ToLocalTime() } else { $Timestamp }
+        return $dtVal.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($Timestamp -is [DateTimeOffset]) {
+        return $Timestamp.ToLocalTime().ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    $rawTs = [string]$Timestamp
+    if ([string]::IsNullOrWhiteSpace($rawTs)) { return '--' }
+    $dto = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($rawTs, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$dto)) {
+        return $dto.ToLocalTime().ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    $dt = [DateTime]::MinValue
+    if ([DateTime]::TryParse($rawTs, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$dt)) {
+        $dtVal = if ($dt.Kind -eq [DateTimeKind]::Utc) { $dt.ToLocalTime() } else { $dt }
+        return $dtVal.ToString('yyyy-MM-dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    return $rawTs
+}
+
 function global:Show-ArsenikSpeedHistory {
     [CmdletBinding()]
     param(
-        [int]$Last = 10
+        [int]$Last = 10,
+        [string]$HistoryPath
     )
 
-    $histRoot = Get-KaanProfileRoot
-    if ([string]::IsNullOrWhiteSpace($histRoot)) {
-        $histRoot = Join-Path $env:LOCALAPPDATA 'KaanUtil'
+    $histFile = if (-not [string]::IsNullOrWhiteSpace($HistoryPath)) {
+        $HistoryPath.Trim()
+    } else {
+        Get-ArsenikSpeedHistoryPath -ForRead
     }
-    $histFile = Join-Path (Join-Path $histRoot 'data') 'speed_history.jsonl'
     if (-not [System.IO.File]::Exists($histFile)) {
         Write-Host ("  {0} Henuz kayitli hiz testi gecmisi bulunamadi ({1})." -f (Format-ArsenikBadge -Text 'BOS' -Level 'Info'), $histFile)
         return
@@ -2314,7 +2380,7 @@ function global:Show-ArsenikSpeedHistory {
     $gradeCounts = [ordered]@{}
     foreach ($gk in $gradeOrder) { $gradeCounts[$gk] = 0 }
     foreach ($r in $records) {
-        $tsStr = try { ([DateTime]::Parse($r.Timestamp)).ToString('yyyy-MM-dd HH:mm') } catch { [string]$r.Timestamp }
+        $tsStr = Format-ArsenikHistoryTimestamp -Timestamp $r.Timestamp
         $dlStr = if ($null -ne $r.DownloadMbps) { "{0,7:N1} Mbps" -f [double]$r.DownloadMbps } else { '         -- ' }
         $ulStr = if ($null -ne $r.UploadMbps) { "{0,7:N1} Mbps" -f [double]$r.UploadMbps } else { '         -- ' }
         $pStr  = if ($null -ne $r.PingMs) { "{0,5:N1} ms" -f [double]$r.PingMs } else { '     -- ' }
@@ -2514,6 +2580,7 @@ function global:hiz-capraz {
             } elseif ($cfSpeed -and $cfSpeed.RateLimited) {
                 Write-Host "  [*] Cloudflare 429 nedeniyle Waveform IQM verisi [2/5] Ookla motorundan tamamlanacak..." -ForegroundColor Cyan
             }
+            Write-ArsenikSectionEnd
             $needCooldown = $true
         }
 
@@ -2524,7 +2591,8 @@ function global:hiz-capraz {
             }
             Write-ArsenikSection -Title '[2/5] OOKLA SPEEDTEST (Yerel ISS Kapasitesi & Ham Hiz)' -Accent 'Green'
             $ooklaResult = Invoke-ArsenikOoklaEngine -HttpClient $httpClient
-            if ($ooklaResult -and $ooklaResult.Status -eq 'Success') {
+            $ooklaOk = ($ooklaResult -and $ooklaResult.Status -eq 'Success')
+            if ($ooklaOk) {
                 Write-ArsenikKV -Key 'Test Sunucusu' -Value $ooklaResult.Server -ValueColor 'Green'
                 Write-ArsenikKV -Key 'ISS'           -Value $ooklaResult.ISP    -ValueColor 'Text'
                 Write-ArsenikKV -Key 'Gecikme'       -Value ("{0} ms (Jitter: +-{1} ms | Kayip: %{2})" -f $ooklaResult.PingMs, $ooklaResult.JitterMs, $ooklaResult.PacketLoss) -ValueColor 'Green'
@@ -2535,28 +2603,29 @@ function global:hiz-capraz {
                 if ($ooklaResult.ResultUrl) {
                     Write-ArsenikKV -Key 'Rapor URL' -Value $ooklaResult.ResultUrl -ValueColor 'Muted'
                 }
-                Write-ArsenikSectionEnd
-
-                # Cross-fill Waveform Bufferbloat from Ookla IQM if Cloudflare hit HTTP 429
-                if ($runWaveform -and (-not $waveformResult -or $waveformResult.Grade -eq 'Olculemedi') -and $ooklaResult.Grade) {
-                    $wfSynth = [pscustomobject]@{
-                        PingMs               = $ooklaResult.PingMs
-                        UnloadedPingMs       = $ooklaResult.PingMs
-                        JitterMs             = $ooklaResult.JitterMs
-                        DownloadMbps         = $ooklaResult.DownloadMbps
-                        UploadMbps           = $ooklaResult.UploadMbps
-                        LoadedDownloadPingMs = $ooklaResult.LoadedDownloadPingMs
-                        LoadedUploadPingMs   = $ooklaResult.LoadedUploadPingMs
-                        DownloadDeltaMs      = $ooklaResult.DeltaDown
-                        UploadDeltaMs        = $ooklaResult.DeltaUp
-                        Grade                = $ooklaResult.Grade
-                    }
-                    $waveformResult = ConvertTo-KaanProfileWaveformResult -Speed $wfSynth
-                    Write-ArsenikSection -Title 'WAVEFORM BUFFERBLOAT (Ookla IQM Capraz Yedek)' -Accent 'Cyan'
-                    Write-KaanProfileBufferbloatReport -Result $waveformResult
-                }
             } else {
                 Write-Host "  [*] Ookla CLI/HTTP baglantisi aktif degil; Cloudflare & Fast.com motorlarina devrediliyor..." -ForegroundColor Cyan
+            }
+            Write-ArsenikSectionEnd
+
+            # Cross-fill Waveform Bufferbloat from Ookla IQM if Cloudflare hit HTTP 429
+            if ($ooklaOk -and $runWaveform -and (-not $waveformResult -or $waveformResult.Grade -eq 'Olculemedi') -and $ooklaResult.Grade) {
+                $wfSynth = [pscustomobject]@{
+                    PingMs               = $ooklaResult.PingMs
+                    UnloadedPingMs       = $ooklaResult.PingMs
+                    JitterMs             = $ooklaResult.JitterMs
+                    DownloadMbps         = $ooklaResult.DownloadMbps
+                    UploadMbps           = $ooklaResult.UploadMbps
+                    LoadedDownloadPingMs = $ooklaResult.LoadedDownloadPingMs
+                    LoadedUploadPingMs   = $ooklaResult.LoadedUploadPingMs
+                    DownloadDeltaMs      = $ooklaResult.DeltaDown
+                    UploadDeltaMs        = $ooklaResult.DeltaUp
+                    Grade                = $ooklaResult.Grade
+                }
+                $waveformResult = ConvertTo-KaanProfileWaveformResult -Speed $wfSynth
+                Write-ArsenikSection -Title 'WAVEFORM BUFFERBLOAT (Ookla IQM Capraz Yedek)' -Accent 'Cyan'
+                Write-KaanProfileBufferbloatReport -Result $waveformResult
+                Write-ArsenikSectionEnd
             }
             $needCooldown = $true
         }
@@ -2604,8 +2673,8 @@ function global:hiz-capraz {
                 if ($cfSpeed.RateLimited) {
                     Write-Host "  [!] Cloudflare istek sinirina takildi (HTTP 429); LibreSpeed acik kaynak yedegi kontrol ediliyor..." -ForegroundColor Yellow
                 }
-                Write-ArsenikSectionEnd
             }
+            Write-ArsenikSectionEnd
             $needCooldown = $true
         }
 
@@ -2623,10 +2692,10 @@ function global:hiz-capraz {
                 if ($libreResult.UploadMbps -gt 0) {
                     Write-ArsenikKV -Key 'Yukleme'   -Value ("{0} Mbps  [{1} MB/s]" -f $libreResult.UploadMbps, [math]::Round($libreResult.UploadMbps / 8, 2)) -ValueColor 'Purple'
                 }
-                Write-ArsenikSectionEnd
             } else {
                 Write-Host "  [*] LibreSpeed CLI yanit vermedi." -ForegroundColor DarkGray
             }
+            Write-ArsenikSectionEnd
             $needCooldown = $true
         }
 
@@ -2648,10 +2717,10 @@ function global:hiz-capraz {
                 Write-ArsenikKV -Key 'Akis Hizi'     -Value $fastDlText -ValueColor $(if ($fastResult.DownloadMbps) { 'Cyan' } else { 'Amber' })
                 $tColor = if ($null -eq $fastResult.ThrottlePct) { 'Muted' } elseif ($fastResult.ThrottlePct -ge 75) { 'Green' } elseif ($fastResult.ThrottlePct -ge 50) { 'Amber' } else { 'Red' }
                 Write-ArsenikKV -Key 'Throttling'    -Value $fastResult.ThrottlingGrade -ValueColor $tColor
-                Write-ArsenikSectionEnd
             } catch {
                 Write-Host "  [!] Fast.com testi hatasi: $($_.Exception.Message)" -ForegroundColor Yellow
             }
+            Write-ArsenikSectionEnd
             $needCooldown = $true
         }
 
@@ -2664,9 +2733,9 @@ function global:hiz-capraz {
             $pzCount = if ($Quick -and -not $runAll) { 5 } else { 10 }
             $pingResult = Invoke-ArsenikPingZeroEngine -Count $pzCount -Quiet:($Quick -and -not $runAll)
             if ($pingResult.Status -eq 'Success') {
+                $pzP95Str = if ($null -ne $pingResult.BestP95Ms) { (", P95 {0} ms" -f $pingResult.BestP95Ms) } else { '' }
+                Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $pingResult.BestHub, $pingResult.BestAvgMs, $pzP95Str, $pingResult.JitterMs) -ValueColor 'Green'
                 if (-not ($Quick -and -not $runAll)) {
-                    $pzP95Str = if ($null -ne $pingResult.BestP95Ms) { (", P95 {0} ms" -f $pingResult.BestP95Ms) } else { '' }
-                    Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $pingResult.BestHub, $pingResult.BestAvgMs, $pzP95Str, $pingResult.JitterMs) -ValueColor 'Green'
                     Write-ArsenikKV -Key 'E-Spor Durumu' -Value $pingResult.GamingGrade -ValueColor 'Cyan'
                 }
             } else {
@@ -2715,6 +2784,63 @@ function global:hiz-capraz {
     if ($validDlList.Count -ge 2 -and $null -ne $consensusDl -and $consensusDl -gt 0) {
         $dlMinMax = $validDlList | Measure-Object -Minimum -Maximum
         $spreadPct = [math]::Round((([double]$dlMinMax.Maximum - [double]$dlMinMax.Minimum) / [double]$consensusDl) * 100.0, 1)
+    }
+
+    # History comparison & append (both Full and Quick runs)
+    $prevComparisonText = $null
+    if ($runAll -or $Quick) {
+        try {
+            $histReadFile = Get-ArsenikSpeedHistoryPath -ForRead
+            $histWriteFile = Get-ArsenikSpeedHistoryPath
+            $histDir = Split-Path -Parent $histWriteFile
+            $prevEntries = [System.Collections.Generic.List[PSCustomObject]]::new()
+            if (-not [string]::IsNullOrWhiteSpace($histReadFile) -and [System.IO.File]::Exists($histReadFile)) {
+                foreach ($hl in ([System.IO.File]::ReadAllLines($histReadFile) | Select-Object -Last 10)) {
+                    try { $o = $hl | ConvertFrom-Json -ErrorAction SilentlyContinue; if ($o) { $prevEntries.Add($o) } } catch { $null = $_ }
+                }
+            }
+            $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
+            $sameModeEntries = @($prevEntries | Where-Object { $_.Mode -eq $currMode })
+            $prevEntry = if ($sameModeEntries.Count -gt 0) { $sameModeEntries[$sameModeEntries.Count - 1] } elseif ($prevEntries.Count -gt 0) { $prevEntries[$prevEntries.Count - 1] } else { $null }
+            $currDl   = if ($ooklaResult -and $ooklaResult.DownloadMbps) { [double]$ooklaResult.DownloadMbps } elseif ($cfResult -and $cfResult.DownloadMbps) { [double]$cfResult.DownloadMbps } elseif ($libreResult -and $libreResult.DownloadMbps) { [double]$libreResult.DownloadMbps } else { $null }
+            $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
+            $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
+            $currPing = if ($ooklaResult -and $null -ne $ooklaResult.PingMs) { [double]$ooklaResult.PingMs } elseif ($cfResult -and $null -ne $cfResult.PingMs) { [double]$cfResult.PingMs } elseif ($libreResult -and $null -ne $libreResult.PingMs) { [double]$libreResult.PingMs } elseif ($cf1111) { [double]$cf1111.AvgMs } else { $null }
+
+            if ($prevEntry -and $null -ne $currDl -and $null -ne $prevEntry.DownloadMbps) {
+                $dDl = [math]::Round($currDl - [double]$prevEntry.DownloadMbps, 1)
+                $dSign = if ($dDl -ge 0) { '+' } else { '' }
+                $pDiff = if ($null -ne $currPing -and $null -ne $prevEntry.PingMs) {
+                    $dp = [math]::Round($currPing - [double]$prevEntry.PingMs, 1)
+                    $pSign = if ($dp -ge 0) { '+' } else { '' }
+                    (" | Ping: {0}{1} ms" -f $pSign, $dp)
+                } else { '' }
+                $histDls = @($prevEntries | Where-Object { $null -ne $_.DownloadMbps } | ForEach-Object { [double]$_.DownloadMbps })
+                if ($null -ne $currDl) { $histDls += $currDl }
+                $spark = if ($histDls.Count -gt 1) { '  Trend: ' + (Format-ArsenikSparkline -Values $histDls) } else { '' }
+                $prevComparisonText = "Indirme {0}{1} Mbps{2}{3}" -f $dSign, $dDl, $pDiff, $spark
+            }
+
+            if ($null -ne $currDl -or $null -ne $currPing) {
+                if ($histDir -and -not [System.IO.Directory]::Exists($histDir)) { $null = New-Item -Path $histDir -ItemType Directory -Force }
+                $rawGrade = if ($waveformResult -and $waveformResult.OfficialGrade -and $waveformResult.OfficialGrade -ne 'Olculemedi') { $waveformResult.OfficialGrade } elseif ($ooklaResult -and $ooklaResult.OfficialWaveformGrade) { $ooklaResult.OfficialWaveformGrade } elseif ($waveformResult -and $waveformResult.Grade -and $waveformResult.Grade -ne 'Olculemedi') { $waveformResult.Grade } elseif ($ooklaResult -and $ooklaResult.Grade -and $ooklaResult.Grade -ne 'Olculemedi') { $ooklaResult.Grade } else { $null }
+                $rec = [pscustomobject]@{
+                    Timestamp    = (Get-Date).ToString('o')
+                    Mode         = $currMode
+                    DownloadMbps = $currDl
+                    UploadMbps   = $currUl
+                    FastMbps     = if ($fastResult -and $fastResult.DownloadMbps) { [double]$fastResult.DownloadMbps } else { $null }
+                    PingMs       = $currPing
+                    JitterMs     = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult) { [double]$ooklaResult.JitterMs } else { $null }
+                    DeltaDownMs  = if ($waveformResult) { $waveformResult.DeltaDown } else { $null }
+                    DeltaUpMs    = if ($waveformResult) { $waveformResult.DeltaUp } else { $null }
+                    Grade        = $rawGrade
+                    Confidence   = if ($Quick -and -not $runAll) { 'QUICK' } else { $confLabel }
+                    ISP          = if ($netCtx) { $netCtx.ISP } else { $null }
+                } | ConvertTo-Json -Compress
+                [System.IO.File]::AppendAllText($histWriteFile, ($rec + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
+            }
+        } catch { $null = $_ }
     }
 
     if ($runAll) {
@@ -2848,6 +2974,11 @@ function global:hiz-capraz {
         Write-ArsenikKV -Key '4K/8K Yayin Izleme' -KeyWidth 20 -Value ("{0} (Netflix OCA / CDN: {1} Mbps)" -f (Format-ArsenikBadge -Text $streamRate[0] -Level $streamRate[1]), $streamVal) -ValueColor 'Text'
         Write-ArsenikKV -Key 'Goruntulu Toplanti' -KeyWidth 20 -Value ("{0} (Jitter: +-{1} ms, Yuk Kalitesi: {2})" -f (Format-ArsenikBadge -Text $meetRate[0] -Level $meetRate[1]), $baseJit, $(if ($wfDispGrade) { $wfDispGrade } else { '--' })) -ValueColor 'Text'
         Write-ArsenikKV -Key 'Canli Yayin/Bulut'  -KeyWidth 20 -Value ("{0} (Yukleme: {1} Mbps)" -f (Format-ArsenikBadge -Text $broadRate[0] -Level $broadRate[1]), $ulVal) -ValueColor 'Text'
+        if ($prevComparisonText) {
+            Write-ArsenikKV -Key 'Onceki Olcum' -KeyWidth 20 -Value $prevComparisonText -ValueColor 'Muted'
+        }
+        Write-ArsenikSectionEnd
+        Write-Host ''
     }
 
     if ($Quick -and -not $runAll) {
@@ -2872,67 +3003,11 @@ function global:hiz-capraz {
             $qP95Str = if ($null -ne $pingResult.BestP95Ms) { (", P95 {0} ms" -f $pingResult.BestP95Ms) } else { '' }
             Write-ArsenikKV -Key 'Oyun Ping' -Value ("{0} ms{1} ({2}) | {3}" -f $pingResult.BestAvgMs, $qP95Str, $pingResult.BestHub, $pingResult.GamingGrade) -ValueColor 'Green'
         }
+        if ($prevComparisonText) {
+            Write-ArsenikKV -Key 'Onceki Olcum' -Value $prevComparisonText -ValueColor 'Muted'
+        }
         Write-ArsenikSectionEnd
-    }
-
-    # History comparison & append (both Full and Quick runs)
-    if ($runAll -or $Quick) {
-        try {
-            $histRoot = Get-KaanProfileRoot
-            if ([string]::IsNullOrWhiteSpace($histRoot)) {
-                $histRoot = Join-Path $env:LOCALAPPDATA 'KaanUtil'
-            }
-            $histDir = Join-Path $histRoot 'data'
-            $histFile = Join-Path $histDir 'speed_history.jsonl'
-            $prevEntries = [System.Collections.Generic.List[PSCustomObject]]::new()
-            if ([System.IO.File]::Exists($histFile)) {
-                foreach ($hl in ([System.IO.File]::ReadAllLines($histFile) | Select-Object -Last 10)) {
-                    try { $o = $hl | ConvertFrom-Json -ErrorAction SilentlyContinue; if ($o) { $prevEntries.Add($o) } } catch { $null = $_ }
-                }
-            }
-            $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
-            $sameModeEntries = @($prevEntries | Where-Object { $_.Mode -eq $currMode })
-            $prevEntry = if ($sameModeEntries.Count -gt 0) { $sameModeEntries[$sameModeEntries.Count - 1] } elseif ($prevEntries.Count -gt 0) { $prevEntries[$prevEntries.Count - 1] } else { $null }
-            $currDl   = if ($ooklaResult -and $ooklaResult.DownloadMbps) { [double]$ooklaResult.DownloadMbps } elseif ($cfResult -and $cfResult.DownloadMbps) { [double]$cfResult.DownloadMbps } elseif ($libreResult -and $libreResult.DownloadMbps) { [double]$libreResult.DownloadMbps } else { $null }
-            $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
-            $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
-            $currPing = if ($ooklaResult -and $null -ne $ooklaResult.PingMs) { [double]$ooklaResult.PingMs } elseif ($cfResult -and $null -ne $cfResult.PingMs) { [double]$cfResult.PingMs } elseif ($libreResult -and $null -ne $libreResult.PingMs) { [double]$libreResult.PingMs } elseif ($cf1111) { [double]$cf1111.AvgMs } else { $null }
-
-            if ($prevEntry -and $null -ne $currDl -and $null -ne $prevEntry.DownloadMbps) {
-                $dDl = [math]::Round($currDl - [double]$prevEntry.DownloadMbps, 1)
-                $dSign = if ($dDl -ge 0) { '+' } else { '' }
-                $pDiff = if ($null -ne $currPing -and $null -ne $prevEntry.PingMs) {
-                    $dp = [math]::Round($currPing - [double]$prevEntry.PingMs, 1)
-                    $pSign = if ($dp -ge 0) { '+' } else { '' }
-                    (" | Ping: {0}{1} ms" -f $pSign, $dp)
-                } else { '' }
-                $histDls = @($prevEntries | Where-Object { $null -ne $_.DownloadMbps } | ForEach-Object { [double]$_.DownloadMbps })
-                if ($null -ne $currDl) { $histDls += $currDl }
-                $spark = if ($histDls.Count -gt 1) { '  Trend: ' + (Format-ArsenikSparkline -Values $histDls) } else { '' }
-                Write-ArsenikKV -Key 'Onceki Olcum' -KeyWidth 20 -Value ("Indirme {0}{1} Mbps{2}{3}" -f $dSign, $dDl, $pDiff, $spark) -ValueColor 'Muted'
-            }
-
-            if ($null -ne $currDl -or $null -ne $currPing) {
-                if (-not [System.IO.Directory]::Exists($histDir)) { $null = New-Item -Path $histDir -ItemType Directory -Force }
-                $rawGrade = if ($waveformResult -and $waveformResult.OfficialGrade -and $waveformResult.OfficialGrade -ne 'Olculemedi') { $waveformResult.OfficialGrade } elseif ($ooklaResult -and $ooklaResult.OfficialWaveformGrade) { $ooklaResult.OfficialWaveformGrade } elseif ($waveformResult -and $waveformResult.Grade -and $waveformResult.Grade -ne 'Olculemedi') { $waveformResult.Grade } elseif ($ooklaResult -and $ooklaResult.Grade -and $ooklaResult.Grade -ne 'Olculemedi') { $ooklaResult.Grade } else { $null }
-                $rec = [pscustomobject]@{
-                    Timestamp    = (Get-Date).ToString('o')
-                    Mode         = $currMode
-                    DownloadMbps = $currDl
-                    UploadMbps   = $currUl
-                    FastMbps     = if ($fastResult -and $fastResult.DownloadMbps) { [double]$fastResult.DownloadMbps } else { $null }
-                    PingMs       = $currPing
-                    JitterMs     = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult) { [double]$ooklaResult.JitterMs } else { $null }
-                    DeltaDownMs  = if ($waveformResult) { $waveformResult.DeltaDown } else { $null }
-                    DeltaUpMs    = if ($waveformResult) { $waveformResult.DeltaUp } else { $null }
-                    Grade        = $rawGrade
-                    Confidence   = if ($Quick -and -not $runAll) { 'QUICK' } else { $confLabel }
-                    ISP          = if ($netCtx) { $netCtx.ISP } else { $null }
-                } | ConvertTo-Json -Compress
-                [System.IO.File]::AppendAllText($histFile, ($rec + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
-            }
-        } catch { $null = $_ }
-        if ($runAll) { Write-ArsenikSectionEnd; Write-Host '' }
+        Write-Host ''
     }
 
     $outObj = [pscustomobject]@{
