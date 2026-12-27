@@ -446,8 +446,9 @@ public static class ArsenikDeElevateTokenLauncher {
     } finally {
         if ($proc) { $proc.Dispose() }
         foreach ($tf in @($cmdFile, $outFile, $errFile, $doneTmp, $doneFile)) {
-            if ([System.IO.File]::Exists($tf)) {
+            for ($rmTry = 0; $rmTry -lt 6 -and [System.IO.File]::Exists($tf); $rmTry++) {
                 Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue
+                if ([System.IO.File]::Exists($tf)) { Start-Sleep -Milliseconds 40 }
             }
         }
     }

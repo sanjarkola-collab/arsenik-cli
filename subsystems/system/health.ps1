@@ -423,6 +423,7 @@ function global:otokapat {
         Write-ArsenikKV -Key 'Hesaplanan Sure' -Value ("{0} dakika ({1} saniye)" -f $dakika, $toplamSaniye) -ValueColor 'Cyan'
         Write-ArsenikKV -Key 'Kapanis Zamani'  -Value $kapanisZamani.ToString('HH:mm:ss (dd.MM.yyyy)') -ValueColor 'Amber'
         Write-ArsenikKV -Key 'Durum'           -Value 'Test basarili (kapatma tetiklenmedi)' -ValueColor 'Green'
+        Write-ArsenikSectionEnd
         Write-Host ''
         return $true
     }
@@ -438,6 +439,7 @@ function global:otokapat {
     } else {
         Write-ArsenikKV -Key 'Durum' -Value ("Baslatilamadi (Hata kodu: $LASTEXITCODE)") -ValueColor 'Red'
     }
+    Write-ArsenikSectionEnd
     Write-Host ''
     return ($LASTEXITCODE -eq 0)
 }
@@ -569,6 +571,7 @@ function global:temizle {
     } else {
         Write-ArsenikKV -Key 'Cop Kutusu' -Value 'Dokunulmadi (temizle -GeriDonusum)' -ValueColor 'Muted'
     }
+    Write-ArsenikSectionEnd
     Write-Host ''
 }
 
@@ -583,33 +586,37 @@ function global:durum {
 
     $os  = Get-CimInstance Win32_OperatingSystem -Property Caption, BuildNumber, TotalVisibleMemorySize, FreePhysicalMemory, LastBootUpTime -ErrorAction SilentlyContinue
     $cpu = Get-CimInstance Win32_Processor -Property Name, LoadPercentage -ErrorAction SilentlyContinue | Select-Object -First 1
-    $gpus = @(Get-CimInstance Win32_VideoController -Property Name -ErrorAction SilentlyContinue | Where-Object { -not [string]::IsNullOrWhiteSpace($_.Name) })
-    $physGpus = @($gpus | Where-Object { $_.Name -notmatch 'Microsoft Basic|Remote Desktop|Parsec|Hyper-V|Virtual' })
-    $gpuNames = if ($physGpus.Count -gt 0) { @($physGpus | ForEach-Object { $_.Name.Trim() }) } else { @($gpus | ForEach-Object { $_.Name.Trim() }) }
+    $gpus = @(Get-CimInstance Win32_VideoController -Property Name -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['Name'] -and -not [string]::IsNullOrWhiteSpace([string]$_.Name) })
+    $physGpus = @($gpus | Where-Object { -not [regex]::IsMatch([string]$_.Name, 'Microsoft Basic|Remote Desktop|Parsec|Hyper-V|Virtual', 'IgnoreCase, CultureInvariant') })
+    $gpuNames = if ($physGpus.Count -gt 0) { @($physGpus | ForEach-Object { ([string]$_.Name).Trim() }) } else { @($gpus | ForEach-Object { ([string]$_.Name).Trim() }) }
     $gpuDisplay = ($gpuNames | Select-Object -Unique) -join ' + '
 
-    $totRam  = if ($os) { [math]::Round($os.TotalVisibleMemorySize / 1MB, 1) } else { 0 }
-    $freeRam = if ($os) { [math]::Round($os.FreePhysicalMemory / 1MB, 1) } else { 0 }
-    $usedRam = [math]::Round($totRam - $freeRam, 1)
-    $ramPct  = if ($totRam -gt 0) { [math]::Round(($usedRam / $totRam) * 100) } else { 0 }
-    $up      = if ($os -and $os.LastBootUpTime) { (Get-Date) - $os.LastBootUpTime } else { [timespan]::Zero }
+    $osCaption = if ($null -ne $os -and $null -ne $os.PSObject.Properties['Caption']) { [string]$os.Caption } else { 'Windows' }
+    $osBuild   = if ($null -ne $os -and $null -ne $os.PSObject.Properties['BuildNumber']) { [string]$os.BuildNumber } else { [string][Environment]::OSVersion.Version.Build }
+    $totRam    = if ($null -ne $os -and $null -ne $os.PSObject.Properties['TotalVisibleMemorySize'] -and $os.TotalVisibleMemorySize) { [math]::Round([double]$os.TotalVisibleMemorySize / 1MB, 1) } else { 0.0 }
+    $freeRam   = if ($null -ne $os -and $null -ne $os.PSObject.Properties['FreePhysicalMemory'] -and $os.FreePhysicalMemory) { [math]::Round([double]$os.FreePhysicalMemory / 1MB, 1) } else { 0.0 }
+    $usedRam   = [math]::Round([math]::Max(0.0, $totRam - $freeRam), 1)
+    $ramPct    = if ($totRam -gt 0) { [math]::Round(($usedRam / $totRam) * 100) } else { 0 }
+    $up        = if ($null -ne $os -and $null -ne $os.PSObject.Properties['LastBootUpTime'] -and $os.LastBootUpTime) { (Get-Date) - $os.LastBootUpTime } else { [timespan]::Zero }
 
     $localIp = '--'
     try {
         $ipObj = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } |
+            Where-Object { $null -ne $_ -and $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } |
             Select-Object -First 1
-        if ($ipObj) { $localIp = $ipObj.IPAddress }
+        if ($null -ne $ipObj -and $null -ne $ipObj.PSObject.Properties['IPAddress']) { $localIp = [string]$ipObj.IPAddress }
     } catch { $null = $_ }
 
-    Write-ArsenikBanner -Title 'SISTEM DURUMU | Donanim, Kaynak & Ag HUD' -Subtitle ("{0} (Build {1})" -f $os.Caption, $os.BuildNumber) -Accent 'Cyan'
+    Write-ArsenikBanner -Title 'SISTEM DURUMU | Donanim, Kaynak & Ag HUD' -Subtitle ("{0} (Build {1})" -f $osCaption, $osBuild) -Accent 'Cyan'
 
     Write-ArsenikSection -Title 'GENEL & ISLEMCI' -Accent 'Blue'
     Write-ArsenikKV -Key 'Calisma Suresi' -Value ("{0} gun, {1} saat, {2} dk" -f $up.Days, $up.Hours, $up.Minutes) -ValueColor 'White'
-    if ($cpu) {
-        $cpuLoad = if ($null -ne $cpu.LoadPercentage) { [double]$cpu.LoadPercentage } else { 0.0 }
+    if ($null -ne $cpu) {
+        $cpuLoadRaw = if ($null -ne $cpu.PSObject.Properties['LoadPercentage']) { $cpu.LoadPercentage } else { $null }
+        $cpuLoad = if ($null -ne $cpuLoadRaw) { [double]$cpuLoadRaw } else { 0.0 }
+        $cpuName = if ($null -ne $cpu.PSObject.Properties['Name']) { ([string]$cpu.Name) -replace '\s+', ' ' } else { 'Bilinmiyor' }
         $cpuBar  = Format-ArsenikBar -Percent $cpuLoad -Width 14 -ShowPercent
-        Write-ArsenikKV -Key 'Islemci (CPU)' -Value (Format-ArsenikTruncate -Text ($cpu.Name -replace '\s+', ' ') -MaxLength 48) -ValueColor 'Cyan'
+        Write-ArsenikKV -Key 'Islemci (CPU)' -Value (Format-ArsenikTruncate -Text $cpuName -MaxLength 48) -ValueColor 'Cyan'
         Write-ArsenikKV -Key 'CPU Yuku'      -Value $cpuBar -ValueColor 'Text'
     }
     if (-not [string]::IsNullOrWhiteSpace($gpuDisplay)) {
@@ -622,15 +629,15 @@ function global:durum {
     $ramBar = Format-ArsenikBar -Percent $ramPct -Width 12 -ShowPercent
     Write-ArsenikKV -Key 'Bellek (RAM)' -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $ramBar, $usedRam, $totRam, $freeRam) -ValueColor 'Text'
 
-    Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -Property DeviceID, Size, FreeSpace -ErrorAction SilentlyContinue | ForEach-Object {
-        if ($_.Size -and $_.Size -gt 0) {
-            $t = [math]::Round($_.Size / 1GB, 1)
-            $f = [math]::Round($_.FreeSpace / 1GB, 1)
-            $u = [math]::Round($t - $f, 1)
-            $pct = if ($t -gt 0) { [math]::Round(($u / $t) * 100) } else { 0 }
-            $dBar = Format-ArsenikBar -Percent $pct -Width 12 -ShowPercent
-            Write-ArsenikKV -Key ("Surucu [{0}]" -f $_.DeviceID) -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $dBar, $u, $t, $f) -ValueColor 'Text'
-        }
+    foreach ($disk in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -Property DeviceID, Size, FreeSpace -ErrorAction SilentlyContinue)) {
+        if ($null -eq $disk -or $null -eq $disk.PSObject.Properties['Size'] -or -not $disk.Size -or [double]$disk.Size -le 0) { continue }
+        $t = [math]::Round([double]$disk.Size / 1GB, 1)
+        $freeRaw = if ($null -ne $disk.PSObject.Properties['FreeSpace'] -and $null -ne $disk.FreeSpace) { [double]$disk.FreeSpace } else { 0.0 }
+        $f = [math]::Round($freeRaw / 1GB, 1)
+        $u = [math]::Round([math]::Max(0.0, $t - $f), 1)
+        $pct = if ($t -gt 0) { [math]::Round(($u / $t) * 100) } else { 0 }
+        $dBar = Format-ArsenikBar -Percent $pct -Width 12 -ShowPercent
+        Write-ArsenikKV -Key ("Surucu [{0}]" -f $disk.DeviceID) -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $dBar, $u, $t, $f) -ValueColor 'Text'
     }
     Write-ArsenikSectionEnd
     Write-Host ''
@@ -661,16 +668,20 @@ function global:uptime {
 
     $boot = $null
     try {
-        $boot = (Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
-    } catch { Write-KaanProfileTrace -Scope "uptime" -Message "Acilis zamani okunamadi: $($_.Exception.Message)" }
+        $osBoot = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        if ($null -ne $osBoot -and $null -ne $osBoot.PSObject.Properties['LastBootUpTime']) {
+            $boot = $osBoot.LastBootUpTime
+        }
+    } catch { Write-KaanProfileTrace -Scope 'uptime' -Message "Acilis zamani okunamadi: $($_.Exception.Message)" }
 
-    $shellProcess = Get-Process -Id $PID
+    $shellProcess = Get-Process -Id $PID -ErrorAction SilentlyContinue
+    $shellStart = if ($null -ne $shellProcess -and $null -ne $shellProcess.PSObject.Properties['StartTime']) { $shellProcess.StartTime } else { $now }
     $logon = $null
     try {
         $logon = Get-Process -Name explorer -ErrorAction SilentlyContinue |
-            Where-Object { $_.SessionId -eq $shellProcess.SessionId -and $_.StartTime } |
+            Where-Object { $null -ne $shellProcess -and $_.SessionId -eq $shellProcess.SessionId -and $null -ne $_.PSObject.Properties['StartTime'] -and $_.StartTime } |
             Sort-Object StartTime | Select-Object -First 1 -ExpandProperty StartTime
-    } catch { Write-KaanProfileTrace -Scope "uptime" -Message "Oturum baslangici okunamadi: $($_.Exception.Message)" }
+    } catch { Write-KaanProfileTrace -Scope 'uptime' -Message "Oturum baslangici okunamadi: $($_.Exception.Message)" }
 
     Write-ArsenikSection -Title 'UPTIME' -Accent 'Cyan'
     if ($boot) {
@@ -681,7 +692,8 @@ function global:uptime {
     if ($logon) {
         Write-ArsenikKV -Key 'Windows oturumu' -Value ("{0}  (giris {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $logon)), $logon) -ValueColor 'Cyan'
     }
-    Write-ArsenikKV -Key 'Bu terminal'         -Value ("{0}  (baslangic {1:HH:mm})" -f (& $formatSpan ($now - $shellProcess.StartTime)), $shellProcess.StartTime) -ValueColor 'Green'
+    Write-ArsenikKV -Key 'Bu terminal'         -Value ("{0}  (baslangic {1:HH:mm})" -f (& $formatSpan ($now - $shellStart)), $shellStart) -ValueColor 'Green'
+    Write-ArsenikSectionEnd
     Write-Host ''
 }
 
@@ -820,16 +832,18 @@ function global:sistem-saglik {
 
     $cv = $null
     try { $cv = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue } catch { $null = $_ }
-    $buildStr = if ($cv) { "$($cv.CurrentBuildNumber).$($cv.UBR)" } else { [string][Environment]::OSVersion.Version.Build }
-    $dispVer = if ($cv -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } else { '-' }
+    $cvBuild = if ($null -ne $cv -and $null -ne $cv.PSObject.Properties['CurrentBuildNumber']) { [string]$cv.CurrentBuildNumber } else { [string][Environment]::OSVersion.Version.Build }
+    $cvUbr = if ($null -ne $cv -and $null -ne $cv.PSObject.Properties['UBR'] -and $null -ne $cv.UBR) { [string]$cv.UBR } else { '' }
+    $buildStr = if (-not [string]::IsNullOrWhiteSpace($cvUbr)) { "$cvBuild.$cvUbr" } else { $cvBuild }
+    $dispVer = if ($null -ne $cv -and $null -ne $cv.PSObject.Properties['DisplayVersion'] -and $cv.DisplayVersion) { [string]$cv.DisplayVersion } else { '-' }
     $pendingReboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
                      (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
 
     $firmwareType = if ($env:firmware_type) { [string]$env:firmware_type } else { 'Bilinmiyor' }
     $bootPartStyle = 'Bilinmiyor'
     try {
-        $bootDisk = Get-Disk -ErrorAction SilentlyContinue | Where-Object { $_.IsBoot -eq $true } | Select-Object -First 1
-        if ($bootDisk -and $bootDisk.PartitionStyle) { $bootPartStyle = [string]$bootDisk.PartitionStyle }
+        $bootDisk = Get-Disk -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['IsBoot'] -and $_.IsBoot -eq $true } | Select-Object -First 1
+        if ($null -ne $bootDisk -and $null -ne $bootDisk.PSObject.Properties['PartitionStyle'] -and $bootDisk.PartitionStyle) { $bootPartStyle = [string]$bootDisk.PartitionStyle }
     } catch { $null = $_ }
 
     $secureBoot = 'N/A'
@@ -837,12 +851,14 @@ function global:sistem-saglik {
     $tpmText = 'N/A'
     try {
         $tpm = Get-Tpm -ErrorAction SilentlyContinue
-        if ($tpm) { $tpmText = "Present=$($tpm.TpmPresent) Ready=$($tpm.TpmReady)" }
+        if ($null -ne $tpm -and $null -ne $tpm.PSObject.Properties['TpmPresent'] -and $null -ne $tpm.PSObject.Properties['TpmReady']) {
+            $tpmText = "Present=$($tpm.TpmPresent) Ready=$($tpm.TpmReady)"
+        }
     } catch { $null = $_ }
     $vtx = 'N/A'
     try {
         $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($cpu) { $vtx = [string]$cpu.VirtualizationFirmwareEnabled }
+        if ($null -ne $cpu -and $null -ne $cpu.PSObject.Properties['VirtualizationFirmwareEnabled']) { $vtx = [string]$cpu.VirtualizationFirmwareEnabled }
     } catch { $null = $_ }
 
     $wslInstalled = $false
@@ -855,12 +871,13 @@ function global:sistem-saglik {
 
     $brokenWmicTasks = @()
     try {
-        $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Disabled' })
+        $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ -and $_.State -ne 'Disabled' })
         foreach ($tk in $tasks) {
             foreach ($act in @($tk.Actions)) {
-                $exec = if ($act.Execute) { [string]$act.Execute } else { '' }
-                $arg = if ($act.Arguments) { [string]$act.Arguments } else { '' }
-                if ($exec -match '(?i)(^|\\)wmic(\.exe)?$|CheckStatus\.bat$' -or $arg -match '(?i)CheckStatus\.bat') {
+                if ($null -eq $act) { continue }
+                $exec = if ($null -ne $act.PSObject.Properties['Execute'] -and $act.Execute) { [string]$act.Execute } else { '' }
+                $arg = if ($null -ne $act.PSObject.Properties['Arguments'] -and $act.Arguments) { [string]$act.Arguments } else { '' }
+                if ([regex]::IsMatch($exec, '(^|\\)wmic(\.exe)?$|CheckStatus\.bat$', 'IgnoreCase, CultureInvariant') -or [regex]::IsMatch($arg, 'CheckStatus\.bat', 'IgnoreCase, CultureInvariant')) {
                     $brokenWmicTasks += ($tk.TaskPath + $tk.TaskName)
                     break
                 }
@@ -869,9 +886,13 @@ function global:sistem-saglik {
     } catch { $null = $_ }
 
     $badPnp = @()
-    try { $badPnp = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' }) } catch { $null = $_ }
+    try { $badPnp = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ -and $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' }) } catch { $null = $_ }
     $stoppedAuto = @()
-    try { $stoppedAuto = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' -and $_.DelayedAutoStart -ne $true }) } catch { $null = $_ }
+    try {
+        $stoppedAuto = @(Get-CimInstance -ClassName Win32_Service -ErrorAction SilentlyContinue | Where-Object {
+            $null -ne $_ -and $_.StartMode -eq 'Auto' -and $_.State -ne 'Running' -and -not ($null -ne $_.PSObject.Properties['DelayedAutoStart'] -and $_.DelayedAutoStart -eq $true)
+        })
+    } catch { $null = $_ }
 
     $trimText = 'Bilinmiyor'
     try {

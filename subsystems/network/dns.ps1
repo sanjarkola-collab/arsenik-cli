@@ -334,197 +334,296 @@ function global:dns-test { dnstest @args }
 function global:dnsleak {
     <#
     .SYNOPSIS
-        DNS recursor sızıntılarını, NextDNS DoH şifreleme durumunu ve aktif çözümleyicileri test eder.
+        DNS recursor sizintilarini, NextDNS DoH sifreleme durumunu ve aktif cozumleyicileri test eder (-Json destekli).
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$Json,
+        [ValidateRange(1, 30)]
+        [int]$TimeoutSec = 4
+    )
 
-    Write-ArsenikBanner -Title 'DNSLEAK | DNS Sizinti ve Recursor Denetimi' -Accent 'Cyan'
+    $getProp = {
+        param($Obj, [string]$Name, $Default = $null)
+        if ($null -eq $Obj) { return $Default }
+        if ($Obj -is [System.Collections.IDictionary]) {
+            if ($Obj.Contains($Name)) { return $Obj[$Name] }
+            return $Default
+        }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $p) { return $p.Value }
+        return $Default
+    }
+
+    $tryAddIp = {
+        param([System.Collections.Generic.HashSet[string]]$Set, [string]$Candidate)
+        if ([string]::IsNullOrWhiteSpace($Candidate)) { return }
+        $trimmed = $Candidate.Trim().Trim('"')
+        $parsedIp = $null
+        if ([System.Net.IPAddress]::TryParse($trimmed, [ref]$parsedIp)) {
+            $null = $Set.Add($parsedIp.IPAddressToString)
+        }
+    }
+
+    if (-not $Json) {
+        Write-ArsenikBanner -Title 'DNSLEAK | DNS Sizinti ve Recursor Denetimi' -Accent 'Cyan'
+        Write-Host "  * Ag bagdastiricisi DNS ayarlari inceleniyor..." -ForegroundColor DarkGray
+    }
 
     # 1. Yerel Ag Bagdastiricisi DNS Yapilandirmasi
-    Write-Host "  * Ag bagdastiricisi DNS ayarlari inceleniyor..." -ForegroundColor DarkGray
+    $adapterDns = [System.Collections.Generic.List[object]]::new()
     try {
-        Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses.Count -gt 0 -and $_.InterfaceAlias -notmatch "Loopback|Default Switch" } | ForEach-Object {
-            $alias = $_.InterfaceAlias
-            $addrs = ($_.ServerAddresses | Where-Object { $_ -notmatch "^fec0:" -and $_ -notmatch "^fe80:" }) -join ", "
-            if ($addrs) {
-                Write-Host ("  | {0,-18} : {1}" -f $alias, $addrs) -ForegroundColor Gray
+        foreach ($nicDns in @(Get-DnsClientServerAddress -ErrorAction SilentlyContinue)) {
+            if ($null -eq $nicDns) { continue }
+            $alias = [string](& $getProp $nicDns 'InterfaceAlias' '')
+            if ([string]::IsNullOrWhiteSpace($alias) -or [regex]::IsMatch($alias, 'Loopback|Default Switch', 'IgnoreCase, CultureInvariant')) { continue }
+            $rawServers = @(& $getProp $nicDns 'ServerAddresses' @())
+            $filteredServers = @($rawServers | Where-Object { $_ -and ([string]$_ -notmatch '^fec0:') -and ([string]$_ -notmatch '^fe80:') })
+            if ($filteredServers.Count -gt 0) {
+                $adapterDns.Add([pscustomobject]@{ Interface = $alias; Servers = $filteredServers })
+                if (-not $Json) {
+                    Write-Host ("  | {0,-18} : {1}" -f $alias, ($filteredServers -join ', ')) -ForegroundColor Gray
+                }
             }
         }
     } catch { $null = $_ }
 
     # 2. NextDNS Dogrudan Teshis & DoH Denetimi
-    Write-Host "`n  * NextDNS DoH / Sifreli DNS durumu teshis ediliyor..." -ForegroundColor DarkGray
+    if (-not $Json) {
+        Write-Host "`n  * NextDNS DoH / Sifreli DNS durumu teshis ediliyor..." -ForegroundColor DarkGray
+    }
     $nextDnsInfo = $null
-    try {
-        $curlRaw = curl.exe -sL -m 4 -H "Accept: application/json" "https://test.nextdns.io"
-        if ($curlRaw) {
-            $nextDnsInfo = $curlRaw | ConvertFrom-Json
-        }
-    } catch { $null = $_ }
+    if (Get-Command 'curl.exe' -ErrorAction SilentlyContinue) {
+        try {
+            $curlRaw = & curl.exe -sL -m $TimeoutSec -H 'Accept: application/json' 'https://test.nextdns.io' 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($curlRaw | Out-String))) {
+                $nextDnsInfo = ($curlRaw | Out-String) | ConvertFrom-Json -ErrorAction Stop
+            }
+        } catch { $nextDnsInfo = $null }
+    }
     if (-not $nextDnsInfo) {
         try {
-            $nextDnsInfo = Invoke-RestMethod -Uri "https://test.nextdns.io" -TimeoutSec 4 -Headers @{ "Accept" = "application/json" } -ErrorAction Stop
+            $nextDnsInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io' -TimeoutSec $TimeoutSec -Headers @{ 'Accept' = 'application/json' } -ErrorAction Stop
         } catch {
             try {
-                $resp = Invoke-WebRequest -Uri "https://test.nextdns.io" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop; try { $html = if ($resp) { $resp.Content } else { "" } } finally { if ($resp -is [IDisposable]) { $resp.Dispose() } }
+                $resp = Invoke-WebRequest -Uri 'https://test.nextdns.io' -UseBasicParsing -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
+                try { $html = if ($resp) { [string]$resp.Content } else { '' } } finally { if ($resp -is [IDisposable]) { $resp.Dispose() } }
                 $xhrMatch = [regex]::Match($html, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
                 if ($xhrMatch.Success) {
-                    $nextDnsInfo = Invoke-RestMethod -Uri $xhrMatch.Groups[0].Value -Headers @{ "Accept" = "application/json" } -TimeoutSec 3 -ErrorAction Stop
+                    $nextDnsInfo = Invoke-RestMethod -Uri $xhrMatch.Groups[0].Value -Headers @{ 'Accept' = 'application/json' } -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
                 }
             } catch { $null = $_ }
         }
     }
 
-    if ($nextDnsInfo -and $nextDnsInfo.status -eq "ok") {
-        $protoColor = if ($nextDnsInfo.protocol -in @("DOH", "DOT", "DOQ")) { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }
-        Write-Host ("  | NextDNS Durumu   : AKTIF ({0})" -f $nextDnsInfo.server) -ForegroundColor Green
-        Write-Host ("  | Sifreli Protokol : {0}" -f $nextDnsInfo.protocol) -ForegroundColor $protoColor
-        if ($nextDnsInfo.profile) {
-            Write-Host ("  | Profil Kimligi   : {0}" -f $nextDnsInfo.profile) -ForegroundColor Cyan
+    $ndStatus   = [string](& $getProp $nextDnsInfo 'status' '')
+    $ndServer   = [string](& $getProp $nextDnsInfo 'server' '')
+    $ndProtocol = [string](& $getProp $nextDnsInfo 'protocol' '')
+    $ndProfile  = [string](& $getProp $nextDnsInfo 'profile' '')
+    $nextDnsActive = ([string]::Equals($ndStatus, 'ok', [StringComparison]::OrdinalIgnoreCase))
+
+    if (-not $Json) {
+        if ($nextDnsActive) {
+            $protoColor = if ($ndProtocol -in @('DOH', 'DOT', 'DOQ')) { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow }
+            Write-Host ("  | NextDNS Durumu   : AKTIF ({0})" -f $(if ($ndServer) { $ndServer } else { '--' })) -ForegroundColor Green
+            Write-Host ("  | Sifreli Protokol : {0}" -f $(if ($ndProtocol) { $ndProtocol } else { '--' })) -ForegroundColor $protoColor
+            if (-not [string]::IsNullOrWhiteSpace($ndProfile)) {
+                Write-Host ("  | Profil Kimligi   : {0}" -f $ndProfile) -ForegroundColor Cyan
+            }
+        } else {
+            Write-Host '  | NextDNS Durumu   : Dogrudan bagli degil veya standart DNS aktif.' -ForegroundColor Yellow
         }
-    } else {
-        Write-Host "  | NextDNS Durumu   : Dogrudan bagli degil veya standart DNS aktif." -ForegroundColor Yellow
+        Write-Host "`n  * Canli DNS recursor sunucu sizinti sondalari calistiriliyor..." -ForegroundColor DarkGray
     }
 
     # 3. Canli Recursor Sizinti Sondalari (Akamai & Google Global Anycast Probes)
-    Write-Host "`n  * Canli DNS recursor sunucu sizinti sondalari calistiriliyor..." -ForegroundColor DarkGray
-    $uniqueIps = [System.Collections.Generic.HashSet[string]]::new()
+    $uniqueIps = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
-    # Sonda 1: Google Authoritative Resolver Probe
+    # Sonda 1: Google Authoritative Resolver Probe (IPv4 & IPv6)
     try {
-        $probeGoogle = Resolve-DnsName -Name "o-o.myaddr.l.google.com" -Type TXT -ErrorAction Stop | Select-Object -ExpandProperty Strings
-        foreach ($s in $probeGoogle) {
-            if ($s -match "client-subnet" -or $s -match "ecs") { continue }
-            if ($s -match "^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})$") {
-                $uniqueIps.Add($Matches[1]) | Out-Null
+        $probeGoogleRecords = @(Resolve-DnsName -Name 'o-o.myaddr.l.google.com' -Type TXT -ErrorAction Stop)
+        foreach ($rec in $probeGoogleRecords) {
+            foreach ($s in @(& $getProp $rec 'Strings' @())) {
+                $strVal = [string]$s
+                if ([regex]::IsMatch($strVal, 'client-subnet|ecs', 'IgnoreCase, CultureInvariant')) { continue }
+                & $tryAddIp $uniqueIps $strVal
             }
         }
     } catch { $null = $_ }
 
-    # Sonda 2: Akamai Authoritative Resolver Probe
+    # Sonda 2: Akamai Authoritative Resolver Probe (IPv4 & IPv6)
     try {
-        $probeAkamai = Resolve-DnsName -Name "whoami.ds.akahelp.net" -Type TXT -ErrorAction Stop | Select-Object -ExpandProperty Strings
-        for ($i = 0; $i -lt $probeAkamai.Count; $i++) {
-            if ($probeAkamai[$i] -eq "ns" -and ($i + 1) -lt $probeAkamai.Count) {
-                $nsIp = $probeAkamai[$i + 1]
-                if ($nsIp -match "^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$") {
-                    $uniqueIps.Add($nsIp) | Out-Null
-                }
+        $probeAkamaiRecords = @(Resolve-DnsName -Name 'whoami.ds.akahelp.net' -Type TXT -ErrorAction Stop)
+        $akamaiStrings = [System.Collections.Generic.List[string]]::new()
+        foreach ($rec in $probeAkamaiRecords) {
+            foreach ($s in @(& $getProp $rec 'Strings' @())) {
+                $akamaiStrings.Add([string]$s)
+            }
+        }
+        for ($i = 0; $i -lt $akamaiStrings.Count; $i++) {
+            if ([string]::Equals($akamaiStrings[$i], 'ns', [StringComparison]::OrdinalIgnoreCase) -and ($i + 1) -lt $akamaiStrings.Count) {
+                & $tryAddIp $uniqueIps $akamaiStrings[$i + 1]
             }
         }
     } catch { $null = $_ }
 
-    # Sonda 3: Hizli dnsleaktest.com (2 sn sessiz deneme)
+    # Sonda 3: Hizli dnsleaktest.com (sessiz deneme + bash.ws yedegi)
     try {
-        $testId = [System.Guid]::NewGuid().ToString("N")
-        $body = @{ identifiers = @($testId) } | ConvertTo-Json -Compress
-        $init = Invoke-RestMethod -Uri "https://www.dnsleaktest.com/api/v1/identifiers" -Method Post -Body $body -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
+        $testId = [System.Guid]::NewGuid().ToString('N')
+        $body = @{ identifiers = @($testId) } | ConvertTo-Json -Compress -Depth 4
+        $init = Invoke-RestMethod -Uri 'https://www.dnsleaktest.com/api/v1/identifiers' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec ([math]::Min($TimeoutSec, 3)) -ErrorAction Stop
         if ($init) {
-            $null = [System.Net.Dns]::GetHostAddresses("$testId.test.dnsleaktest.com")
-            $qBody = @{ queries = @($testId) } | ConvertTo-Json -Compress
-            $leakRes = Invoke-RestMethod -Uri "https://www.dnsleaktest.com/api/v1/servers-for-result" -Method Post -Body $qBody -ContentType "application/json" -TimeoutSec 3 -ErrorAction Stop
-            if ($leakRes) {
-                foreach ($srv in $leakRes) {
-                    if ($srv.ip_address) { $uniqueIps.Add([string]$srv.ip_address) | Out-Null }
-                }
+            try { $null = [System.Net.Dns]::GetHostAddresses("$testId.test.dnsleaktest.com") } catch { $null = $_ }
+            $qBody = @{ queries = @($testId) } | ConvertTo-Json -Compress -Depth 4
+            $leakRes = Invoke-RestMethod -Uri 'https://www.dnsleaktest.com/api/v1/servers-for-result' -Method Post -Body $qBody -ContentType 'application/json' -TimeoutSec $TimeoutSec -ErrorAction Stop
+            foreach ($srv in @($leakRes)) {
+                $ipVal = [string](& $getProp $srv 'ip_address' '')
+                & $tryAddIp $uniqueIps $ipVal
             }
         }
     } catch {
         # Failover Sonda 3B: bash.ws DNS Leak API (macvk/dnsleaktest)
         try {
-            $bashId = (Invoke-RestMethod -Uri "https://bash.ws/id" -TimeoutSec 4).Trim()
-            if ($bashId) {
+            $bashRaw = Invoke-RestMethod -Uri 'https://bash.ws/id' -TimeoutSec $TimeoutSec -ErrorAction Stop
+            $bashId = if ($null -ne $bashRaw) { ([string]$bashRaw).Trim() } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($bashId)) {
                 1..6 | ForEach-Object { try { $null = [System.Net.Dns]::GetHostAddresses("$($_).$bashId.bash.ws") } catch { $null = $_ } }
                 Start-Sleep -Milliseconds 300
-                $bashData = Invoke-RestMethod -Uri "https://bash.ws/dnsleak/test/${bashId}?json" -TimeoutSec 5
-                foreach ($item in $bashData) {
-                    if ($item.type -eq 'dns' -and $item.ip) { $uniqueIps.Add([string]$item.ip) | Out-Null }
+                $bashData = Invoke-RestMethod -Uri "https://bash.ws/dnsleak/test/${bashId}?json" -TimeoutSec ([math]::Max($TimeoutSec, 5)) -ErrorAction Stop
+                foreach ($item in @($bashData)) {
+                    $iType = [string](& $getProp $item 'type' '')
+                    $iIp   = [string](& $getProp $item 'ip' '')
+                    if ([string]::Equals($iType, 'dns', [StringComparison]::OrdinalIgnoreCase)) {
+                        & $tryAddIp $uniqueIps $iIp
+                    }
                 }
             }
         } catch { $null = $_ }
     }
 
     if ($uniqueIps.Count -eq 0) {
-        Write-Host "  [UYARI] Recursor sunucu sorgulanamadi; internet baglantinizi denetleyin." -ForegroundColor Yellow
-        Write-Host "  ==========================================================================" -ForegroundColor Cyan
-        Write-Host ""
+        if ($Json) {
+            return ([ordered]@{
+                AdapterDns       = @($adapterDns)
+                NextDns          = [ordered]@{ Active = $nextDnsActive; Server = $ndServer; Protocol = $ndProtocol; Profile = $ndProfile }
+                Recursors        = @()
+                LeakDetected     = $false
+                KnownPublicCount = 0
+                TotalRecursors   = 0
+                Verdict          = 'UNREACHABLE'
+            } | ConvertTo-Json -Depth 5)
+        }
+        Write-Host '  [UYARI] Recursor sunucu sorgulanamadi; internet baglantinizi denetleyin.' -ForegroundColor Yellow
+        Write-Host '  ==========================================================================' -ForegroundColor Cyan
+        Write-Host ''
         return
     }
 
-    Write-Host ""
-    Write-Host ("  {0,-18} {1,-30} {2}" -f "RECURSOR IP", "HOSTNAME (PTR)", "SAGLAYICI / DURUM") -ForegroundColor Gray
-    Write-Host "  --------------------------------------------------------------------------" -ForegroundColor DarkGray
+    if (-not $Json) {
+        Write-Host ''
+        Write-Host ("  {0,-24} {1,-30} {2}" -f 'RECURSOR IP', 'HOSTNAME (PTR)', 'SAGLAYICI / DURUM') -ForegroundColor Gray
+        Write-Host '  --------------------------------------------------------------------------' -ForegroundColor DarkGray
+    }
 
     $leakDetected = $false
     $knownSecureCount = 0
+    $recursorRows = [System.Collections.Generic.List[object]]::new()
 
     foreach ($ip in $uniqueIps) {
-        $ptr = try { [System.Net.Dns]::GetHostEntry($ip).HostName } catch { "PTR Kaydi Yok" }
-        $provider = "Bilinmeyen Cozumleyici"
+        $ptr = try { [System.Net.Dns]::GetHostEntry($ip).HostName } catch { 'PTR Kaydi Yok' }
+        $provider = 'Bilinmeyen Cozumleyici'
         $statusColor = [ConsoleColor]::White
+        $classification = 'Unknown'
 
         # DIKKAT: buraya "$nextDnsInfo.status -eq 'ok'" gibi IP'DEN BAGIMSIZ bir kosul
         # EKLEME. Oyle bir kosul listedeki HER cozumleyiciyi -- gercek bir ISS
-        # recursor'unu bile -- NextDNS sayar. Olculdu: NextDNS aktifken
-        # dns.ttnet.com.tr ve ns1.superonline.net dahil 3/3 girdi "NextDNS" olarak
-        # siniflandi, knownSecureCount=3/3, leakDetected=False ve ekrana
-        # "[GUVENLI / SIZINTI YOK]" yazildi -- yani GERCEK bir sizinti gizlendi.
-        # Siniflandirma YALNIZCA bu girdinin kendi IP'sine / PTR'sine bakmalidir.
-        if ($ptr -like "*nextdns*" -or $ip -in @("45.90.28.0", "45.90.30.0", "45.11.106.155")) {
-            $provider = "NextDNS Anycast Resolver"
+        # recursor'unu bile -- NextDNS sayar. Siniflandirma YALNIZCA bu girdinin
+        # kendi IP'sine / PTR'sine bakmalidir.
+        if ($ptr -like '*nextdns*' -or $ip -in @('45.90.28.0', '45.90.30.0', '45.11.106.155') -or $ip.StartsWith('2a07:a8c0:', [StringComparison]::OrdinalIgnoreCase) -or $ip.StartsWith('2a07:a8c1:', [StringComparison]::OrdinalIgnoreCase)) {
+            $provider = 'NextDNS Anycast Resolver'
             $statusColor = [ConsoleColor]::Green
+            $classification = 'PublicTrusted'
             $knownSecureCount++
-        } elseif ($ptr -like "*cloudflare*" -or $ptr -like "*one.one*" -or $ip -in @("1.1.1.1", "1.0.0.1")) {
-            $provider = "Cloudflare DNS Resolver"
+        } elseif ($ptr -like '*cloudflare*' -or $ptr -like '*one.one*' -or $ip -in @('1.1.1.1', '1.0.0.1') -or $ip.StartsWith('2606:4700:', [StringComparison]::OrdinalIgnoreCase)) {
+            $provider = 'Cloudflare DNS Resolver'
             $statusColor = [ConsoleColor]::Green
+            $classification = 'PublicTrusted'
             $knownSecureCount++
-        } elseif ($ptr -like "*google*" -or $ip -in @("8.8.8.8", "8.8.4.4")) {
-            $provider = "Google Public DNS"
+        } elseif ($ptr -like '*google*' -or $ip -in @('8.8.8.8', '8.8.4.4') -or $ip.StartsWith('2001:4860:4860:', [StringComparison]::OrdinalIgnoreCase)) {
+            $provider = 'Google Public DNS'
             $statusColor = [ConsoleColor]::Cyan
+            $classification = 'PublicTrusted'
             $knownSecureCount++
-        } elseif ($ptr -like "*quad9*" -or $ip -in @("9.9.9.9", "149.112.112.112")) {
-            $provider = "Quad9 Secure DNS"
+        } elseif ($ptr -like '*quad9*' -or $ip -in @('9.9.9.9', '149.112.112.112') -or $ip.StartsWith('2620:fe:', [StringComparison]::OrdinalIgnoreCase)) {
+            $provider = 'Quad9 Secure DNS'
             $statusColor = [ConsoleColor]::Green
+            $classification = 'PublicTrusted'
             $knownSecureCount++
-        } elseif ([regex]::IsMatch([string]$ptr, "ttnet|turktelekom|superonline|vodafone|turknet|sol\.net|kablonet", 'IgnoreCase, CultureInvariant')) {
-            $provider = "YEREL ISS COZUMLEYICISI (SIZINTI)"
+        } elseif ([regex]::IsMatch([string]$ptr, 'ttnet|turktelekom|superonline|vodafone|turknet|sol\.net|kablonet', 'IgnoreCase, CultureInvariant')) {
+            $provider = 'YEREL ISS COZUMLEYICISI (SIZINTI)'
             $statusColor = [ConsoleColor]::Red
+            $classification = 'IspLeak'
             $leakDetected = $true
         } else {
             try {
-                $ipMeta = Invoke-RestMethod -Uri "https://ipinfo.io/$ip/json" -TimeoutSec 3 -ErrorAction Stop
-                if ($ipMeta -and $ipMeta.org) {
-                    $locTag = if ($ipMeta.city) { " ($($ipMeta.city), $($ipMeta.country))" } else { '' }
-                    $provider = "{0}{1}" -f $ipMeta.org, $locTag
+                $ipMeta = Invoke-RestMethod -Uri "https://ipinfo.io/$ip/json" -TimeoutSec ([math]::Min($TimeoutSec, 3)) -ErrorAction Stop
+                $metaOrg = [string](& $getProp $ipMeta 'org' '')
+                $metaCity = [string](& $getProp $ipMeta 'city' '')
+                $metaCountry = [string](& $getProp $ipMeta 'country' '')
+                if (-not [string]::IsNullOrWhiteSpace($metaOrg)) {
+                    $locTag = if (-not [string]::IsNullOrWhiteSpace($metaCity)) { " ($metaCity, $metaCountry)" } else { '' }
+                    $provider = "{0}{1}" -f $metaOrg, $locTag
                     $statusColor = [ConsoleColor]::Cyan
                 }
             } catch { $null = $_ }
         }
 
-        Write-Host ("  {0,-18} {1,-30} {2}" -f $ip, $ptr, $provider) -ForegroundColor $statusColor
+        $recursorRows.Add([pscustomobject]@{
+            IP             = $ip
+            PTR            = $ptr
+            Provider       = $provider
+            Classification = $classification
+        })
+
+        if (-not $Json) {
+            Write-Host ("  {0,-24} {1,-30} {2}" -f $ip, $ptr, $provider) -ForegroundColor $statusColor
+        }
     }
 
-    Write-Host "  --------------------------------------------------------------------------" -ForegroundColor DarkGray
+    $verdict = if ($leakDetected) { 'ISP_LEAK' } elseif ($knownSecureCount -eq $uniqueIps.Count) { 'NO_ISP_LEAK' } else { 'MIXED_OR_UNKNOWN' }
+
+    if ($Json) {
+        return ([ordered]@{
+            AdapterDns       = @($adapterDns)
+            NextDns          = [ordered]@{ Active = $nextDnsActive; Server = $ndServer; Protocol = $ndProtocol; Profile = $ndProfile }
+            Recursors        = @($recursorRows)
+            LeakDetected     = [bool]$leakDetected
+            KnownPublicCount = $knownSecureCount
+            TotalRecursors   = $uniqueIps.Count
+            Verdict          = $verdict
+        } | ConvertTo-Json -Depth 5)
+    }
+
+    Write-Host '  --------------------------------------------------------------------------' -ForegroundColor DarkGray
 
     if ($leakDetected) {
-        Write-Host "  [KRITIK SIZINTI] Yerel ISS recursor sunuculari tespit edildi! DNS sorgulariniz servis saglayiciniz tarafindan izlenebilir." -ForegroundColor Red
+        Write-Host '  [KRITIK SIZINTI] Yerel ISS recursor sunuculari tespit edildi! DNS sorgulariniz servis saglayiciniz tarafindan izlenebilir.' -ForegroundColor Red
     } elseif ($knownSecureCount -eq $uniqueIps.Count) {
         # "sifreli" DEME: bu sonda sifrelemeyi HIC olcmez, yalnizca recursor'un KIM
         # oldugunu tespit eder. Sifreleme bilgisi sadece NextDNS teshisi yanit
         # verdiyse (protocol alani) bilinir; onun disinda iddia edilemez.
         Write-Host ("  [ISS SIZINTISI YOK] Tespit edilen {0} recursor'un tamami taninan genel cozumleyici; yerel ISS sunucusu gorulmedi." -f $uniqueIps.Count) -ForegroundColor Green
-        if ($nextDnsInfo -and $nextDnsInfo.protocol) {
-            Write-Host ("  [BILGI] NextDNS teshisine gore aktif protokol: {0} (yalnizca bu bacak icin olculdu)." -f $nextDnsInfo.protocol) -ForegroundColor DarkGray
+        if ($nextDnsActive -and -not [string]::IsNullOrWhiteSpace($ndProtocol)) {
+            Write-Host ("  [BILGI] NextDNS teshisine gore aktif protokol: {0} (yalnizca bu bacak icin olculdu)." -f $ndProtocol) -ForegroundColor DarkGray
         } else {
-            Write-Host "  [BILGI] Sifreleme durumu bu sondayla OLCULMEDI." -ForegroundColor DarkGray
+            Write-Host '  [BILGI] Sifreleme durumu bu sondayla OLCULMEDI.' -ForegroundColor DarkGray
         }
     } else {
         Write-Host ("  [BILGI] {0} adet recursor sunucu tespit edildi." -f $uniqueIps.Count) -ForegroundColor Yellow
     }
 
-    Write-Host "  ==========================================================================" -ForegroundColor Cyan
-    Write-Host ""
+    Write-Host '  ==========================================================================' -ForegroundColor Cyan
+    Write-Host ''
 }
 
 function global:dnsleaktest { dnsleak @args }
@@ -575,7 +674,26 @@ function global:nextdns-durum {
         $ndInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io/' -Headers @{ Accept = 'application/json' } -TimeoutSec $TimeoutSec -ErrorAction Stop
     } catch { $null = $_ }
 
-    $isOk = ($null -ne $ndInfo -and $ndInfo.status -eq 'ok')
+    $getNdProp = {
+        param($Obj, [string]$Name, $Default = $null)
+        if ($null -eq $Obj) { return $Default }
+        if ($Obj -is [System.Collections.IDictionary]) {
+            if ($Obj.Contains($Name)) { return $Obj[$Name] }
+            return $Default
+        }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $p) { return $p.Value }
+        return $Default
+    }
+
+    $ndStatus = [string](& $getNdProp $ndInfo 'status' '')
+    $isOk = ([string]::Equals($ndStatus, 'ok', [StringComparison]::OrdinalIgnoreCase))
+    $ndProto = if ($isOk) { [string](& $getNdProp $ndInfo 'protocol' '') } else { $null }
+    $ndServer = if ($isOk) { [string](& $getNdProp $ndInfo 'server' '') } else { $null }
+    $ndAnycastRaw = if ($isOk) { & $getNdProp $ndInfo 'anycast' $null } else { $null }
+    $ndAnycast = if ($null -ne $ndAnycastRaw) { [bool]$ndAnycastRaw } else { $null }
+    $ndClientName = if ($isOk) { [string](& $getNdProp $ndInfo 'clientName' '') } else { '' }
+    $ndDeviceName = if ($isOk) { [string](& $getNdProp $ndInfo 'deviceName' '') } else { '' }
     $cliCmd = Get-Command -Name 'nextdns' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $cliStatus = 'Kurulu degil'
     if ($cliCmd) {
@@ -598,7 +716,7 @@ function global:nextdns-durum {
         $vaultPresent = $true
         try {
             $meta = [IO.File]::ReadAllText($vaultPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-            $apiKeySaved = ($null -ne $meta.PSObject.Properties['ApiKeyProtected'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.ApiKeyProtected))
+            $apiKeySaved = ($null -ne $meta -and $null -ne $meta.PSObject.Properties['ApiKeyProtected'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.ApiKeyProtected))
             $vaultReadable = $true
         } catch { $null = $_ }
     }
@@ -606,11 +724,11 @@ function global:nextdns-durum {
     if ($Json) {
         $ndObj = [ordered]@{
             Status          = if ($isOk) { 'ok' } else { 'unreachable' }
-            Protocol        = if ($isOk) { [string]$ndInfo.protocol } else { $null }
-            Server          = if ($isOk) { [string]$ndInfo.server } else { $null }
-            Anycast         = if ($isOk) { [bool]$ndInfo.anycast } else { $null }
-            ClientName      = if ($isOk -and $ndInfo.clientName) { [string]$ndInfo.clientName } else { $null }
-            DeviceName      = if ($isOk -and $ndInfo.deviceName) { [string]$ndInfo.deviceName } else { $null }
+            Protocol        = if ($isOk -and -not [string]::IsNullOrWhiteSpace($ndProto)) { $ndProto } else { $null }
+            Server          = if ($isOk -and -not [string]::IsNullOrWhiteSpace($ndServer)) { $ndServer } else { $null }
+            Anycast         = $ndAnycast
+            ClientName      = if ($isOk -and -not [string]::IsNullOrWhiteSpace($ndClientName)) { $ndClientName } else { $null }
+            DeviceName      = if ($isOk -and -not [string]::IsNullOrWhiteSpace($ndDeviceName)) { $ndDeviceName } else { $null }
             CliStatus       = $cliStatus
             WindowsDohCount = $dohList.Count
             VaultPresent    = $vaultPresent
@@ -623,12 +741,12 @@ function global:nextdns-durum {
 
     Write-ArsenikSection -Title 'CANLI BAGLANTI (test.nextdns.io)' -Accent 'Blue'
     if ($isOk) {
-        $protoOk = ($ndInfo.protocol -in @('DOH', 'DOT', 'DOQ'))
+        $protoOk = ($ndProto -in @('DOH', 'DOT', 'DOQ'))
         Write-ArsenikKV -Key 'Durum'      -Value 'AKTIF (ok)' -ValueColor 'Green'
-        Write-ArsenikKV -Key 'Protokol'   -Value ([string]$ndInfo.protocol) -ValueColor $(if ($protoOk) { 'Green' } else { 'Amber' })
-        Write-ArsenikKV -Key 'Sunucu/PoP' -Value ("{0} (Anycast: {1})" -f $ndInfo.server, $ndInfo.anycast) -ValueColor 'Cyan'
-        if ($ndInfo.clientName) { Write-ArsenikKV -Key 'Istemci' -Value ([string]$ndInfo.clientName) -ValueColor 'Text' }
-        if ($ndInfo.deviceName) { Write-ArsenikKV -Key 'Cihaz'   -Value ([string]$ndInfo.deviceName) -ValueColor 'Text' }
+        Write-ArsenikKV -Key 'Protokol'   -Value $(if ($ndProto) { $ndProto } else { '--' }) -ValueColor $(if ($protoOk) { 'Green' } else { 'Amber' })
+        Write-ArsenikKV -Key 'Sunucu/PoP' -Value ("{0} (Anycast: {1})" -f $ndServer, $ndAnycast) -ValueColor 'Cyan'
+        if (-not [string]::IsNullOrWhiteSpace($ndClientName)) { Write-ArsenikKV -Key 'Istemci' -Value $ndClientName -ValueColor 'Text' }
+        if (-not [string]::IsNullOrWhiteSpace($ndDeviceName)) { Write-ArsenikKV -Key 'Cihaz'   -Value $ndDeviceName -ValueColor 'Text' }
     } else {
         Write-ArsenikKV -Key 'Durum' -Value 'ERISILEMEDI veya NextDNS aktif degil' -ValueColor 'Amber'
     }

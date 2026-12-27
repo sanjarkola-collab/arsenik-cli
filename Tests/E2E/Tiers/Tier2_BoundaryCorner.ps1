@@ -551,4 +551,102 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Match -Actual $result.StdOut -Pattern 'TR_I_OK:True'
         Assert-Match -Actual $result.StdOut -Pattern 'TR_OFFENDERS:0'
     }
+
+    It 'T2.29: myip/benim-ip, ports/killport/findport, and dnsleak -Json work under Set-StrictMode -Version Latest' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            # 1. Partial NetworkContext mock -> myip HUD & benim-ip -Json must not throw under StrictMode
+            function global:Get-ArsenikNetworkContext {
+                return [pscustomobject]@{
+                    ExternalIp   = '198.51.100.42'
+                    ExternalIpv6 = '2001:db8::42'
+                    ISP          = 'StrictMode Fiber'
+                    ASN          = 'AS64513'
+                }
+            }
+            myip
+            $ipJson = benim-ip -Json | ConvertFrom-Json
+            Write-Output ('MYIP_JSON_OK:' + ($ipJson.ExternalIp -eq '198.51.100.42' -and $ipJson.ExternalIpv6 -eq '2001:db8::42'))
+
+            # 2. ports -PublicOnly -Json, findport -Json, killport -WhatIf (deduplicates dual-stack PID & protects PID 4)
+            function global:Get-NetTCPConnection {
+                param($State, $LocalPort)
+                $null = $State
+                $rows = @(
+                    [pscustomobject]@{ LocalPort = 8080; LocalAddress = '0.0.0.0';   OwningProcess = 4321; State = 'Listen' }
+                    [pscustomobject]@{ LocalPort = 8080; LocalAddress = '::';        OwningProcess = 4321; State = 'Listen' }
+                    [pscustomobject]@{ LocalPort = 3000; LocalAddress = '127.0.0.1'; OwningProcess = 5432; State = 'Listen' }
+                )
+                if ($null -ne $LocalPort) { return @($rows | Where-Object { $_.LocalPort -eq $LocalPort }) }
+                return $rows
+            }
+            function global:Get-Process {
+                param($Id)
+                $procs = @(
+                    [pscustomobject]@{ Id = 4321; ProcessName = 'node';   Path = 'C:\Tools\node.exe' }
+                    [pscustomobject]@{ Id = 5432; ProcessName = 'python'; Path = 'C:\Tools\python.exe' }
+                )
+                if ($null -ne $Id) { return @($procs | Where-Object { $_.Id -eq $Id }) }
+                return $procs
+            }
+            $script:stopCalls = 0
+            function global:Stop-Process {
+                param($Id, [switch]$Force)
+                $null = $Id, $Force
+                $script:stopCalls++
+            }
+
+            $pubPorts = ports -PublicOnly -Json | ConvertFrom-Json
+            $fpJson = 8080, 8080 | findport -Json | ConvertFrom-Json
+            $fpRows = @($fpJson.Matches)
+            killport -Port 8080 -WhatIf
+            killport -Port 8080
+            Write-Output ('PORTS_PUB_OK:' + ($pubPorts.Count -eq 2 -and $pubPorts.PublicOnly -eq $true))
+            Write-Output ('FINDPORT_JSON_OK:' + ($fpJson.Count -eq 2 -and $fpRows.Count -eq 2 -and $fpRows[0].Process -eq 'node'))
+            Write-Output ('KILLPORT_DEDUP_OK:' + ($script:stopCalls -eq 1))
+
+            # 3. dnsleak -Json under StrictMode: partial NextDNS JSON + IPv6 Cloudflare + real ISS leak must NOT be masked
+            function global:Get-DnsClientServerAddress { @([pscustomobject]@{ InterfaceAlias = 'Ethernet'; ServerAddresses = @('1.1.1.1') }) }
+            function global:Invoke-RestMethod {
+                param($Uri, $Method, $Body, $ContentType, $Headers, $TimeoutSec)
+                $null = $Method, $Body, $ContentType, $Headers, $TimeoutSec
+                if ($Uri -like '*test.nextdns.io*') { return [pscustomobject]@{ status = 'ok'; protocol = 'DOH'; server = 'ist-1' } }
+                throw 'skip external api'
+            }
+            function global:Resolve-DnsName {
+                param($Name, $Type)
+                $null = $Type
+                if ($Name -eq 'o-o.myaddr.l.google.com') {
+                    return @([pscustomobject]@{ Strings = @('2606:4700:4700::1111', 'edns0-client-subnet 198.51.100.0/24') })
+                }
+                return @([pscustomobject]@{ Strings = @('ns', '1.1.1.1') })
+            }
+            $leakJson = dnsleak -Json -TimeoutSec 1 | ConvertFrom-Json
+            Write-Output ('DNSLEAK_JSON_OK:' + ($leakJson.Verdict -eq 'NO_ISP_LEAK' -and $leakJson.TotalRecursors -eq 2 -and $leakJson.NextDns.Active -eq $true))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'MYIP_JSON_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'PORTS_PUB_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'FINDPORT_JSON_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'KILLPORT_DEDUP_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'DNSLEAK_JSON_OK:True'
+    }
+
+    It 'T2.30: durum, uptime, otokapat -Test, and sistem-saglik -Json succeed under Set-StrictMode -Version Latest' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            durum
+            uptime -p
+            $otoOk = otokapat 15m -Test
+            $health = sistem-saglik -Json | ConvertFrom-Json
+            Write-Output ('HEALTH_STRICT_OK:' + ($otoOk -eq $true -and -not [string]::IsNullOrWhiteSpace($health.Build)))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HEALTH_STRICT_OK:True'
+    }
 }

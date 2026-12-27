@@ -5,40 +5,96 @@
 function global:ports {
     <#
     .SYNOPSIS
-        Acik dinleme portlarini ve surecleri listeler. Opsiyonel -Filter ile port/surec filtreler.
+        Acik dinleme portlarini ve surecleri listeler. -Filter, -PublicOnly ve -Json destekler.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
-        [string]$Filter = ''
+        [string]$Filter = '',
+
+        [switch]$PublicOnly,
+
+        [switch]$Json
     )
 
-    Write-ArsenikBanner -Title 'ACIK DINLEME PORTLARI (TCP LISTEN)' -Accent 'Amber'
-
-    $procMap = @{}
-    Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $procMap[$_.Id] = $_.ProcessName }
+    $procNameMap = @{}
+    $procPathMap = @{}
+    foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue)) {
+        if ($null -eq $proc) { continue }
+        $pidKey = [int]$proc.Id
+        $procNameMap[$pidKey] = [string]$proc.ProcessName
+        $procPath = ''
+        if ($null -ne $proc.PSObject.Properties['Path']) {
+            try { $procPath = [string]$proc.Path } catch { $procPath = '' }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($procPath)) {
+            $procPathMap[$pidKey] = $procPath
+        }
+    }
 
     $listeners = [System.Collections.Generic.List[object]]::new()
     if (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue) {
-        Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
-            $pName = if ($procMap.ContainsKey([int]$_.OwningProcess)) { $procMap[[int]$_.OwningProcess] } else { 'Bilinmiyor' }
-            $scope = if ($_.LocalAddress -in @('127.0.0.1', '::1')) { 'Yerel (Localhost)' } else { 'TUM AG (Disa Acik)' }
-            $listeners.Add([pscustomobject]@{ Proto = 'TCP'; Port = [int]$_.LocalPort; Address = $_.LocalAddress; PID = $_.OwningProcess; Process = $pName; Scope = $scope })
+        foreach ($conn in @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue)) {
+            if ($null -eq $conn) { continue }
+            $owningPid = [int]$conn.OwningProcess
+            $localAddr = [string]$conn.LocalAddress
+            $pName = if ($procNameMap.ContainsKey($owningPid)) { $procNameMap[$owningPid] } else { 'Bilinmiyor' }
+            $pPath = if ($procPathMap.ContainsKey($owningPid)) { $procPathMap[$owningPid] } else { '' }
+            $isLocal = ($localAddr -in @('127.0.0.1', '::1'))
+            $scope = if ($isLocal) { 'Yerel (Localhost)' } else { 'TUM AG (Disa Acik)' }
+            $listeners.Add([pscustomobject]@{
+                Proto    = 'TCP'
+                Port     = [int]$conn.LocalPort
+                Address  = $localAddr
+                PID      = $owningPid
+                Process  = $pName
+                Path     = $pPath
+                IsPublic = (-not $isLocal)
+                Scope    = $scope
+            })
         }
     }
-    $sorted = @($listeners | Sort-Object Port)
+
+    $sorted = @($listeners | Sort-Object Port, Address, PID)
+    if ($PublicOnly) {
+        $sorted = @($sorted | Where-Object { $_.IsPublic })
+    }
     if (-not [string]::IsNullOrWhiteSpace($Filter)) {
         $f = $Filter.Trim().ToLowerInvariant()
-        $sorted = @($sorted | Where-Object { ("$($_.Port)" -like "*$f*") -or ($_.Process.ToLowerInvariant() -like "*$f*") })
+        $sorted = @($sorted | Where-Object {
+            ("$($_.Port)" -like "*$f*") -or
+            ($_.Process.ToLowerInvariant() -like "*$f*") -or
+            ($_.Address.ToLowerInvariant() -like "*$f*")
+        })
     }
 
-    Write-Host ("  {0,-5} {1,-7} {2,-18} {3,-8} {4,-22} {5}" -f 'PROTO', 'PORT', 'YEREL ADRES', 'PID', 'ISLEM', 'KAPSAM') -ForegroundColor Gray
-    Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 76)) -ForegroundColor DarkGray
-    foreach ($item in $sorted) {
-        $color = if ($item.Scope -like '*TUM AG*') { [ConsoleColor]::Yellow } else { [ConsoleColor]::Green }
-        Write-Host ("  {0,-5} {1,-7} {2,-18} {3,-8} {4,-22} {5}" -f $item.Proto, $item.Port, $item.Address, $item.PID, $item.Process, $item.Scope) -ForegroundColor $color
+    if ($Json) {
+        $payload = [ordered]@{
+            Count     = $sorted.Count
+            Filter    = $Filter
+            PublicOnly = [bool]$PublicOnly
+            Listeners = @($sorted)
+        }
+        return ($payload | ConvertTo-Json -Depth 4)
     }
-    Write-Host ("`n  Toplam Dinleyici: {0}  (Kapat: killport <port>)" -f $sorted.Count) -ForegroundColor Cyan
+
+    Write-ArsenikBanner -Title 'ACIK DINLEME PORTLARI (TCP LISTEN)' -Accent 'Amber'
+    if ($sorted.Count -eq 0) {
+        Write-Host '  Eslesen dinleyen TCP portu bulunamadi.' -ForegroundColor DarkGray
+        Write-Host ''
+        return
+    }
+
+    Write-Host ("  {0,-5} {1,-7} {2,-20} {3,-8} {4,-22} {5}" -f 'PROTO', 'PORT', 'YEREL ADRES', 'PID', 'ISLEM', 'KAPSAM') -ForegroundColor Gray
+    Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 80)) -ForegroundColor DarkGray
+    foreach ($item in $sorted) {
+        $color = if ($item.IsPublic) { [ConsoleColor]::Yellow } else { [ConsoleColor]::Green }
+        $addrDisp = if ($item.Address.Length -gt 20) { $item.Address.Substring(0, 17) + '...' } else { $item.Address }
+        $procDisp = if ($item.Process.Length -gt 22) { $item.Process.Substring(0, 19) + '...' } else { $item.Process }
+        Write-Host ("  {0,-5} {1,-7} {2,-20} {3,-8} {4,-22} {5}" -f $item.Proto, $item.Port, $addrDisp, $item.PID, $procDisp, $item.Scope) -ForegroundColor $color
+    }
+    $pubCount = @($sorted | Where-Object { $_.IsPublic }).Count
+    Write-Host ("`n  Toplam Dinleyici: {0} (Disa Acik: {1})  |  Kapat: killport <port>" -f $sorted.Count, $pubCount) -ForegroundColor Cyan
     Write-Host ''
 }
 
@@ -50,7 +106,7 @@ function global:acik-portlar { ports @args }
 
 # Port ve Ag Araclar (findport / killport / flushdns / myip)
 function global:killport {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
         # Tab: yalniz BU oturumun sureclerinin dinledigi portlar. killport sahibini sormadan zorla
         # sonlandirir; 135 (RpcSs), lsass ya da wininit portlarini onermek bir Enter ile sistemi
@@ -64,13 +120,25 @@ function global:killport {
         Write-Host "  Port $Port uzerinde dinleyen aktif surec bulunamadi." -ForegroundColor Green
         return
     }
-    $conns | ForEach-Object {
-        $procId = [int]$_.OwningProcess
-        if ($procId -gt 4) {
-            Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
-            Write-Host ("  [OK] Port {0} kullanan PID {1} sonlandirildi." -f $Port, $procId) -ForegroundColor Green
-        } else {
+    $handledPids = [System.Collections.Generic.HashSet[int]]::new()
+    foreach ($conn in $conns) {
+        if ($null -eq $conn) { continue }
+        $procId = [int]$conn.OwningProcess
+        if (-not $handledPids.Add($procId)) { continue }
+        if ($procId -le 4) {
             Write-Warning "Sistem cekirdek islemi (PID <= 4) korunuyor, sonlandirilamaz."
+            continue
+        }
+        $procObj = Get-Process -Id $procId -ErrorAction SilentlyContinue
+        $procName = if ($null -ne $procObj) { [string]$procObj.ProcessName } else { 'Bilinmiyor' }
+        if (-not $PSCmdlet.ShouldProcess("PID $procId ($procName) / Port $Port", 'Stop-Process')) {
+            continue
+        }
+        try {
+            Stop-Process -Id $procId -Force -ErrorAction Stop
+            Write-Host ("  [OK] Port {0} kullanan PID {1} ({2}) sonlandirildi." -f $Port, $procId, $procName) -ForegroundColor Green
+        } catch {
+            Write-Warning ("Port {0} kullanan PID {1} ({2}) sonlandirilamadi: {3}" -f $Port, $procId, $procName, $_.Exception.Message)
         }
     }
 }
@@ -82,19 +150,61 @@ function global:findport {
         [Parameter(Mandatory = $true, Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
         [Alias('LocalPort')]
         [ArgumentCompleter({ param($commandName, $parameterName, $wordToComplete) $null = $commandName, $parameterName; Get-KaanProfileListeningPort -WordToComplete $wordToComplete })]
-        [int]$Port
+        [int]$Port,
+
+        [switch]$Json
     )
     begin {
         # Get-NetTCPConnection | findport ayni portu IPv4 ve IPv6 icin ayri ayri getirir; her port bir kez sorgulanir
         $seenPorts = New-Object 'System.Collections.Generic.HashSet[int]'
+        $jsonRows = [System.Collections.Generic.List[object]]::new()
     }
     process {
         if (-not $seenPorts.Add($Port)) { return }
         $conns = @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)
-        if ($conns.Count -eq 0) { Write-Host "  Port $Port uzerinde dinleyen surec yok." -ForegroundColor Green; return }
+        if ($conns.Count -eq 0) {
+            if (-not $Json) {
+                Write-Host "  Port $Port uzerinde dinleyen surec yok." -ForegroundColor Green
+            }
+            return
+        }
+        $seenEntries = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($c in $conns) {
-            $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
-            Write-Host ("  Port {0} -> PID: {1} ({2})" -f $Port, $c.OwningProcess, $(if ($p) { $p.ProcessName } else { 'Bilinmiyor' })) -ForegroundColor Cyan
+            if ($null -eq $c) { continue }
+            $owningPid = [int]$c.OwningProcess
+            $localAddr = if ($null -ne $c.PSObject.Properties['LocalAddress']) { [string]$c.LocalAddress } else { '' }
+            $stateText = if ($null -ne $c.PSObject.Properties['State']) { [string]$c.State } else { '' }
+            $dedupKey = "$owningPid|$localAddr|$stateText"
+            if (-not $seenEntries.Add($dedupKey)) { continue }
+            $p = Get-Process -Id $owningPid -ErrorAction SilentlyContinue
+            $pName = if ($null -ne $p) { [string]$p.ProcessName } else { 'Bilinmiyor' }
+            $pPath = ''
+            if ($null -ne $p -and $null -ne $p.PSObject.Properties['Path']) {
+                try { $pPath = [string]$p.Path } catch { $pPath = '' }
+            }
+            if ($Json) {
+                $jsonRows.Add([pscustomobject]@{
+                    Port         = $Port
+                    PID          = $owningPid
+                    Process      = $pName
+                    Path         = $pPath
+                    LocalAddress = $localAddr
+                    State        = $stateText
+                })
+            } else {
+                $addrTag = if (-not [string]::IsNullOrWhiteSpace($localAddr)) { " [$localAddr]" } else { '' }
+                $stateTag = if (-not [string]::IsNullOrWhiteSpace($stateText)) { " ($stateText)" } else { '' }
+                $pathTag = if (-not [string]::IsNullOrWhiteSpace($pPath)) { " -> $pPath" } else { '' }
+                Write-Host ("  Port {0}{1} -> PID: {2} ({3}){4}{5}" -f $Port, $addrTag, $owningPid, $pName, $stateTag, $pathTag) -ForegroundColor Cyan
+            }
+        }
+    }
+    end {
+        if ($Json) {
+            return ([ordered]@{
+                Count   = $jsonRows.Count
+                Matches = @($jsonRows)
+            } | ConvertTo-Json -Depth 4)
         }
     }
 }
@@ -129,22 +239,90 @@ function global:Get-KaanProfileListeningPort {
 
 function global:myip {
     [CmdletBinding()]
-    param()
-    $ctx = Get-ArsenikNetworkContext
+    param(
+        [switch]$Json,
+        [ValidateRange(1, 30)]
+        [int]$TimeoutSec = 6
+    )
+
+    $httpClient = $null
+    $ctx = $null
+    try {
+        $ctxCmd = Get-Command -Name 'Get-ArsenikNetworkContext' -CommandType Function -ErrorAction SilentlyContinue
+        if ($PSBoundParameters.ContainsKey('TimeoutSec') -and $null -ne $ctxCmd -and $ctxCmd.Parameters.ContainsKey('HttpClient') -and (Get-Command -Name 'New-ArsenikHttpClient' -CommandType Function -ErrorAction SilentlyContinue)) {
+            $httpClient = New-ArsenikHttpClient -TimeoutSec $TimeoutSec
+            $ctx = Get-ArsenikNetworkContext -HttpClient $httpClient
+        } else {
+            $ctx = Get-ArsenikNetworkContext
+        }
+    } finally {
+        if ($null -ne $httpClient -and ($httpClient -is [System.IDisposable])) {
+            try { $httpClient.Dispose() } catch { $null = $_ }
+        }
+    }
+
+    if ($Json) {
+        return ($ctx | ConvertTo-Json -Depth 4)
+    }
+
+    $getVal = {
+        param($Obj, [string]$Name, $Default = '')
+        if ($null -eq $Obj) { return $Default }
+        if ($Obj -is [System.Collections.IDictionary]) {
+            if ($Obj.Contains($Name) -and $null -ne $Obj[$Name]) { return $Obj[$Name] }
+            return $Default
+        }
+        $prop = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $prop -and $null -ne $prop.Value) { return $prop.Value }
+        return $Default
+    }
+
     $sepDot = [char]0x00B7
-    $locStr = @($ctx.City, $ctx.Region, $ctx.Country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne '--' }) -join ', '
-    $wanStr = if (-not [string]::IsNullOrWhiteSpace($ctx.ExternalIpv6)) { "{0} | IPv6: {1}" -f $ctx.ExternalIp, $ctx.ExternalIpv6 } else { $ctx.ExternalIp }
-    $ispStr = if ($ctx.ASN) { "{0} $sepDot {1}" -f $ctx.ASN, $ctx.ISP } else { $ctx.ISP }
-    $nicStr = "{0} [{1}] $sepDot {2}" -f $ctx.AdapterName, $ctx.Medium, $ctx.LinkSpeed
-    $localDisp = if (-not [string]::IsNullOrWhiteSpace($ctx.LocalIpCidr) -and $ctx.LocalIpCidr -ne '--') { $ctx.LocalIpCidr } else { $ctx.LocalIp }
-    $localGwStr = "{0} -> {1}" -f $localDisp, $ctx.Gateway
-    $sysDnsStr = if (-not [string]::IsNullOrWhiteSpace($ctx.LocalDnsProxy)) { "{0} [{1}]" -f $ctx.SystemDns, $ctx.LocalDnsProxy } else { $ctx.SystemDns }
-    $allSysDnsJoined = if ($ctx.AllSystemDns -and @($ctx.AllSystemDns).Count -gt 0) { @($ctx.AllSystemDns) -join ', ' } else { '' }
-    $egMetaParts = @($ctx.EgressDnsPtr, $ctx.DnsProvider, $ctx.DnsProtocol, $ctx.DnsServerPoP | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    $dnsOutStr = if ($egMetaParts.Count -gt 0) { "{0} ({1})" -f $ctx.EgressDns, ($egMetaParts -join " $sepDot ") } else { $ctx.EgressDns }
-    $protoStr = if (-not [string]::IsNullOrWhiteSpace($ctx.HttpProtocol)) { $ctx.HttpProtocol } else { '--' }
-    $mtuStr   = if ($null -ne $ctx.MtuBytes) { "$($ctx.MtuBytes) B" } else { '--' }
-    $ipv6Str  = if ($ctx.IPv6Enabled -and $ctx.IPv6Address) { "Aktif ($($ctx.IPv6Address))" } else { 'Yok (IPv4)' }
+    $externalIp   = [string](& $getVal $ctx 'ExternalIp' '--')
+    $externalIpv6 = [string](& $getVal $ctx 'ExternalIpv6' '')
+    $city         = [string](& $getVal $ctx 'City' '')
+    $region       = [string](& $getVal $ctx 'Region' '')
+    $country      = [string](& $getVal $ctx 'Country' '')
+    $asn          = [string](& $getVal $ctx 'ASN' '')
+    $isp          = [string](& $getVal $ctx 'ISP' '--')
+    $adapterName  = [string](& $getVal $ctx 'AdapterName' '--')
+    $medium       = [string](& $getVal $ctx 'Medium' 'Ethernet')
+    $linkSpeed    = [string](& $getVal $ctx 'LinkSpeed' '--')
+    $localIp      = [string](& $getVal $ctx 'LocalIp' '--')
+    $localIpCidr  = [string](& $getVal $ctx 'LocalIpCidr' '')
+    $allLocalIps  = @(& $getVal $ctx 'AllLocalIps' @())
+    $gateway      = [string](& $getVal $ctx 'Gateway' '--')
+    $allGateways  = @(& $getVal $ctx 'AllGateways' @())
+    $systemDns    = [string](& $getVal $ctx 'SystemDns' '--')
+    $allSystemDns = @(& $getVal $ctx 'AllSystemDns' @())
+    $localDnsProxy = [string](& $getVal $ctx 'LocalDnsProxy' '')
+    $dohServers   = @(& $getVal $ctx 'DohServers' @())
+    $egressDns    = [string](& $getVal $ctx 'EgressDns' '--')
+    $egressDnsPtr = [string](& $getVal $ctx 'EgressDnsPtr' '')
+    $dnsProvider  = [string](& $getVal $ctx 'DnsProvider' '')
+    $dnsProtocol  = [string](& $getVal $ctx 'DnsProtocol' '')
+    $dnsServerPoP = [string](& $getVal $ctx 'DnsServerPoP' '')
+    $coloIata     = [string](& $getVal $ctx 'ColoIata' '')
+    $coloCity     = [string](& $getVal $ctx 'ColoCity' '')
+    $coloCountry  = [string](& $getVal $ctx 'ColoCountry' '')
+    $httpProtocol = [string](& $getVal $ctx 'HttpProtocol' '')
+    $mtuVal       = & $getVal $ctx 'MtuBytes' $null
+    $ipv6Enabled  = [bool](& $getVal $ctx 'IPv6Enabled' $false)
+    $ipv6Address  = [string](& $getVal $ctx 'IPv6Address' '')
+
+    $locStr = @($city, $region, $country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne '--' }) -join ', '
+    $wanStr = if (-not [string]::IsNullOrWhiteSpace($externalIpv6)) { "{0} | IPv6: {1}" -f $externalIp, $externalIpv6 } else { $externalIp }
+    $ispStr = if (-not [string]::IsNullOrWhiteSpace($asn)) { "{0} $sepDot {1}" -f $asn, $isp } else { $isp }
+    $nicStr = "{0} [{1}] $sepDot {2}" -f $adapterName, $medium, $linkSpeed
+    $localDisp = if (-not [string]::IsNullOrWhiteSpace($localIpCidr) -and $localIpCidr -ne '--') { $localIpCidr } else { $localIp }
+    $localGwStr = "{0} -> {1}" -f $localDisp, $gateway
+    $sysDnsStr = if (-not [string]::IsNullOrWhiteSpace($localDnsProxy)) { "{0} [{1}]" -f $systemDns, $localDnsProxy } else { $systemDns }
+    $allSysDnsJoined = if ($allSystemDns.Count -gt 0) { $allSystemDns -join ', ' } else { '' }
+    $egMetaParts = @($egressDnsPtr, $dnsProvider, $dnsProtocol, $dnsServerPoP | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $dnsOutStr = if ($egMetaParts.Count -gt 0) { "{0} ({1})" -f $egressDns, ($egMetaParts -join " $sepDot ") } else { $egressDns }
+    $protoStr = if (-not [string]::IsNullOrWhiteSpace($httpProtocol)) { $httpProtocol } else { '--' }
+    $mtuStr   = if ($null -ne $mtuVal) { "$mtuVal B" } else { '--' }
+    $ipv6Str  = if ($ipv6Enabled -and -not [string]::IsNullOrWhiteSpace($ipv6Address)) { "Aktif ($ipv6Address)" } else { 'Yok (IPv4)' }
 
     Write-ArsenikSection -Title 'AG & IP KIMLIGI' -Accent 'Cyan'
     Write-ArsenikKV -Key 'Dis IP (WAN)'     -Value $wanStr -ValueColor 'Green'
@@ -152,52 +330,67 @@ function global:myip {
     Write-ArsenikKV -Key 'ISS / ASN'        -Value $ispStr -ValueColor 'Text'
     Write-ArsenikKV -Key 'Bagdastirici'     -Value $nicStr -ValueColor 'Cyan'
     Write-ArsenikKV -Key 'Yerel IP / Gecit' -Value $localGwStr -ValueColor 'Cyan'
-    $otherLocalIps = @($ctx.AllLocalIps | Where-Object { $_ -and (-not $_.StartsWith("$localDisp ", [StringComparison]::OrdinalIgnoreCase)) -and ($_ -ne $localDisp) })
+    $otherLocalIps = @($allLocalIps | Where-Object { $_ -and (-not ([string]$_).StartsWith("$localDisp ", [StringComparison]::OrdinalIgnoreCase)) -and ([string]$_ -ne $localDisp) })
     if ($otherLocalIps.Count -gt 0) {
-        Write-ArsenikKV -Key 'Diger Yerel IP' -Value $otherLocalIps[0] -ValueColor 'Muted'
+        Write-ArsenikKV -Key 'Diger Yerel IP' -Value ([string]$otherLocalIps[0]) -ValueColor 'Muted'
         for ($li = 1; $li -lt $otherLocalIps.Count; $li++) {
-            Write-ArsenikKV -Key ' ' -Value $otherLocalIps[$li] -ValueColor 'Muted'
+            Write-ArsenikKV -Key ' ' -Value ([string]$otherLocalIps[$li]) -ValueColor 'Muted'
         }
     }
-    if ($ctx.AllGateways -and @($ctx.AllGateways).Count -gt 1) {
-        Write-ArsenikKV -Key 'Tum Gecitler' -Value (@($ctx.AllGateways) -join ', ') -ValueColor 'Muted'
+    if ($allGateways.Count -gt 1) {
+        Write-ArsenikKV -Key 'Tum Gecitler' -Value ($allGateways -join ', ') -ValueColor 'Muted'
     }
     Write-ArsenikKV -Key 'Sistem DNS'       -Value $sysDnsStr -ValueColor 'Amber'
-    if ($allSysDnsJoined -and $allSysDnsJoined -ne $ctx.SystemDns) {
+    if ($allSysDnsJoined -and $allSysDnsJoined -ne $systemDns) {
         Write-ArsenikKV -Key 'Tum Sistem DNS' -Value $allSysDnsJoined -ValueColor 'Amber'
     }
-    if ($ctx.DohServers -and @($ctx.DohServers).Count -gt 0) {
-        $dohArr = @($ctx.DohServers)
-        Write-ArsenikKV -Key 'DoH Sunuculari' -Value $dohArr[0] -ValueColor 'Cyan'
-        for ($di = 1; $di -lt $dohArr.Count; $di++) {
-            Write-ArsenikKV -Key ' ' -Value $dohArr[$di] -ValueColor 'Cyan'
+    if ($dohServers.Count -gt 0) {
+        Write-ArsenikKV -Key 'DoH Sunuculari' -Value ([string]$dohServers[0]) -ValueColor 'Cyan'
+        for ($di = 1; $di -lt $dohServers.Count; $di++) {
+            Write-ArsenikKV -Key ' ' -Value ([string]$dohServers[$di]) -ValueColor 'Cyan'
         }
     }
     Write-ArsenikKV -Key 'Cikis DNS'        -Value $dnsOutStr -ValueColor 'Green'
-    if ($ctx.ColoIata) {
-        Write-ArsenikKV -Key 'Cloudflare Edge' -Value ("{0} ({1}, {2})" -f $ctx.ColoIata, $ctx.ColoCity, $ctx.ColoCountry) -ValueColor 'Purple'
+    if (-not [string]::IsNullOrWhiteSpace($coloIata)) {
+        Write-ArsenikKV -Key 'Cloudflare Edge' -Value ("{0} ({1}, {2})" -f $coloIata, $coloCity, $coloCountry) -ValueColor 'Purple'
     }
     Write-ArsenikKV -Key 'Protokol / MTU'   -Value ("{0} $sepDot MTU {1} $sepDot IPv6: {2}" -f $protoStr, $mtuStr, $ipv6Str) -ValueColor 'Text'
     Write-ArsenikSectionEnd
     Write-Host ''
 }
 
-function global:benim-ip { myip }
+function global:benim-ip { myip @args }
 
 
 #  DPI & SANSUR YONETIMI (GoodbyeDPI / Erisim Testi)
 # ==============================================================================
 function global:dpi-durum {
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$Json
+    )
     $svc = Get-Service -Name 'GoodbyeDPI_KaanSuite' -ErrorAction SilentlyContinue
     $status = if ($svc) { [string]$svc.Status } else { 'Kurulu Degil' }
     $driver = @(Get-Service -Name 'WinDivert*' -ErrorAction SilentlyContinue)
     $driverStatus = if ($driver.Count -gt 0) { ($driver | ForEach-Object { "$($_.Name): $($_.Status)" }) -join ', ' } else { 'Yok' }
     $stateFile = "$env:ProgramData\KaanToolbox\GoodbyeDPI\kaan-dpi-state.json"
-    $profileName = if (Test-Path $stateFile) {
-        try { (Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json).Profile } catch { 'Bilinmiyor' }
-    } else { 'Bilinmiyor' }
+    $profileName = 'Bilinmiyor'
+    if (Test-Path -LiteralPath $stateFile -PathType Leaf) {
+        try {
+            $stateObj = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -ne $stateObj -and $null -ne $stateObj.PSObject.Properties['Profile'] -and -not [string]::IsNullOrWhiteSpace([string]$stateObj.Profile)) {
+                $profileName = [string]$stateObj.Profile
+            }
+        } catch { $profileName = 'Bilinmiyor' }
+    }
+
+    if ($Json) {
+        return ([ordered]@{
+            ServiceStatus = $status
+            DriverStatus  = $driverStatus
+            ActiveProfile = $profileName
+        } | ConvertTo-Json -Depth 3)
+    }
 
     Write-ArsenikSection -Title 'DPI & SANSUR DURUMU' -Accent 'Cyan'
     Write-ArsenikKV -Key 'GoodbyeDPI Servisi' -Value $status       -ValueColor $(if ($status -eq 'Running') { 'Green' } else { 'Amber' })

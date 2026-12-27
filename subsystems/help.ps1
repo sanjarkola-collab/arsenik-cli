@@ -55,15 +55,15 @@ function global:yardim {
 
     if ($showAg) {
         [void]$sb.AppendLine("`n  $($t.Cyan)$($t.Bold)AG$($t.Reset)")
-        & $addRow 'hiz-capraz'       '5 motorlu capraz hiz & bufferbloat (-Quick|-History)' $t.Cyan
+        & $addRow 'hiz-capraz'       '5 motorlu capraz hiz (-Quick|-History|-ExportPath)' $t.Cyan
         & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (yedek: librespeed)' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan
         & $addRow 'pingzero'         'Oyun sunuculari canli ping, P95 ve jitter olcumu' $t.Cyan
-        & $addRow 'dpi [ac|kapat]'   'Sansur engeli yonetimi (dpi-durum / sansur-tara)' $t.Cyan
-        & $addRow 'dnsleak / myip'   'DNS sizinti denetimi | tam IP, gecit ve DoH kimligi' $t.Cyan
+        & $addRow 'dpi [ac|kapat]'   'Sansur engeli yonetimi (dpi-durum -Json | sansur-tara)' $t.Cyan
+        & $addRow 'dnsleak / myip'   'DNS sizinti (-Json) | tam IPv4/IPv6, gecit, DoH (-Json)' $t.Cyan
         & $addRow 'nextdns-durum'    'Canli NextDNS DoH/DoT, CLI ve kasa (-Json)' $t.Cyan
         & $addRow 'flushdns'         'DNS cozucu onbellegini temizler' $t.Cyan
-        & $addRow 'ports / killport' 'Acik portlari listeler veya <port> kapatir' $t.Cyan
+        & $addRow 'ports / killport' 'Dinleyen portlar (-PublicOnly|-Json) | killport -WhatIf' $t.Cyan
     }
 
     if ($showArac) {

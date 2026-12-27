@@ -109,9 +109,9 @@ flowchart LR
 | `speedtest` / `librespeed` | Resmi Ookla Speedtest CLI \| Açık kaynak LibreSpeed CLI hız ölçümü |
 | `bufferbloat` / `waveform` | Yük altında gecikme ve Waveform notu (`A+` – `F`) + `Bloat Kaynagi` teşhisi |
 | `pingzero` | Oyun sunucuları (Riot TR, CS2 Viyana/Frankfurt, Blizzard) paralel ICMP + TCP 443 ping/jitter |
-| `dpi [ac\|kapat\|durum\|tara]` | GoodbyeDPI sansür engeli yönetimi ve erişim testi |
-| `dnstest` / `dnsleak` / `nextdns-durum` / `myip` | DoH çözümleme hızı, DNS sızıntı denetimi, canlı NextDNS CLI/DPAPI kasa panosu (`-Json`) ve tam IPv4/IPv6 CIDR, geçit, DoH/proxy (`nextdns.exe`), Egress DNS PTR/PoP & ASN kimliği |
-| `flushdns` / `ports` / `killport` | DNS önbelleği temizleme, dinleyen TCP portları listeleme ve port kapatma |
+| `dpi [ac\|kapat\|durum\|tara]` | GoodbyeDPI sansür engeli yönetimi ve erişim testi (`dpi-durum -Json`) |
+| `dnstest` / `dnsleak` / `nextdns-durum` / `myip` | RFC 8484 DoH hız testi, IPv4/IPv6 DNS sızıntı denetimi (`-Json`), canlı NextDNS CLI/DPAPI kasa panosu (`-Json`) ve tam IPv4/IPv6 CIDR, geçit, DoH/proxy (`nextdns.exe`), Egress DNS PTR/PoP & ASN kimliği (`-Json`) |
+| `flushdns` / `ports` / `killport` / `findport` | DNS önbelleği temizleme, dinleyen TCP portları (`-PublicOnly`, `-Json`), PID tekilleştirmeli/korumalı port kapatma (`-WhatIf`) ve boru hattı port sorgusu (`-Json`) |
 
 ### Araçlar ve Git (`subsystems/core.ps1`, `subsystems/tools.ps1`)
 | Komut | Açıklama |
