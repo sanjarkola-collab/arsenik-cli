@@ -2340,6 +2340,7 @@ function global:Format-ArsenikHistoryTimestamp {
 function global:Show-ArsenikSpeedHistory {
     [CmdletBinding()]
     param(
+        [ValidateRange(1, 500)]
         [int]$Last = 10,
         [string]$HistoryPath
     )
@@ -2379,21 +2380,35 @@ function global:Show-ArsenikSpeedHistory {
     $gradeOrder = @('A+', 'A', 'B', 'C', 'D', 'F')
     $gradeCounts = [ordered]@{}
     foreach ($gk in $gradeOrder) { $gradeCounts[$gk] = 0 }
+    $getProp = {
+        param($Obj, [string]$Name)
+        if ($null -eq $Obj) { return $null }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $p) { return $p.Value }
+        return $null
+    }
     foreach ($r in $records) {
-        $tsStr = Format-ArsenikHistoryTimestamp -Timestamp $r.Timestamp
-        $dlStr = if ($null -ne $r.DownloadMbps) { "{0,7:N1} Mbps" -f [double]$r.DownloadMbps } else { '         -- ' }
-        $ulStr = if ($null -ne $r.UploadMbps) { "{0,7:N1} Mbps" -f [double]$r.UploadMbps } else { '         -- ' }
-        $pStr  = if ($null -ne $r.PingMs) { "{0,5:N1} ms" -f [double]$r.PingMs } else { '     -- ' }
-        $gRaw  = if ($r.Grade) { [string]$r.Grade } else { '--' }
+        $rTs   = & $getProp $r 'Timestamp'
+        $rMode = & $getProp $r 'Mode'
+        $rDl   = & $getProp $r 'DownloadMbps'
+        $rUl   = & $getProp $r 'UploadMbps'
+        $rPing = & $getProp $r 'PingMs'
+        $rGrd  = & $getProp $r 'Grade'
+        $tsStr = Format-ArsenikHistoryTimestamp -Timestamp $rTs
+        $modeStr = if ($null -ne $rMode -and -not [string]::IsNullOrWhiteSpace([string]$rMode)) { [string]$rMode } else { '--' }
+        $dlStr = if ($null -ne $rDl) { "{0,7:N1} Mbps" -f [double]$rDl } else { '         -- ' }
+        $ulStr = if ($null -ne $rUl) { "{0,7:N1} Mbps" -f [double]$rUl } else { '         -- ' }
+        $pStr  = if ($null -ne $rPing) { "{0,5:N1} ms" -f [double]$rPing } else { '     -- ' }
+        $gRaw  = if ($rGrd) { [string]$rGrd } else { '--' }
         $gLvl  = switch ($gRaw) { 'A+' { 'OK' } 'A' { 'OK' } 'B' { 'Info' } 'C' { 'Warn' } 'D' { 'Warn' } 'F' { 'Err' } default { 'Skip' } }
         $gBadge = if ($gRaw -ne '--') { Format-ArsenikBadge -Text $gRaw -Level $gLvl } else { "$($t.Muted)--$($t.Reset)" }
-        if ($null -ne $r.DownloadMbps) { $dlVals.Add([double]$r.DownloadMbps) }
-        if ($null -ne $r.UploadMbps) { $ulVals.Add([double]$r.UploadMbps) }
-        if ($null -ne $r.PingMs) { $pingVals.Add([double]$r.PingMs) }
+        if ($null -ne $rDl) { $dlVals.Add([double]$rDl) }
+        if ($null -ne $rUl) { $ulVals.Add([double]$rUl) }
+        if ($null -ne $rPing) { $pingVals.Add([double]$rPing) }
         if ($gRaw -ne '--' -and $gRaw -ne 'Olculemedi') {
             if ($gradeCounts.Contains($gRaw)) { $gradeCounts[$gRaw]++ } else { $gradeCounts[$gRaw] = 1 }
         }
-        Write-Host ("  {0}{1,-19}{2} {3,-7} {4}{5,12}{2} {6}{7,12}{2} {8,9} {9}" -f $t.Text, $tsStr, $t.Reset, $r.Mode, $t.Cyan, $dlStr, $t.Purple, $ulStr, $pStr, $gBadge)
+        Write-Host ("  {0}{1,-19}{2} {3,-7} {4}{5,12}{2} {6}{7,12}{2} {8,9} {9}" -f $t.Text, $tsStr, $t.Reset, $modeStr, $t.Cyan, $dlStr, $t.Purple, $ulStr, $pStr, $gBadge)
     }
 
     $gradeDistParts = @(foreach ($kv in $gradeCounts.GetEnumerator()) {
@@ -2789,41 +2804,58 @@ function global:hiz-capraz {
     # History comparison & append (both Full and Quick runs)
     $prevComparisonText = $null
     if ($runAll -or $Quick) {
+        $getHistProp = {
+            param($Obj, [string]$Name)
+            if ($null -eq $Obj) { return $null }
+            $p = $Obj.PSObject.Properties[$Name]
+            if ($null -ne $p) { return $p.Value }
+            return $null
+        }
+        $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
+        $currDl   = if ($ooklaResult -and $ooklaResult.DownloadMbps) { [double]$ooklaResult.DownloadMbps } elseif ($cfResult -and $cfResult.DownloadMbps) { [double]$cfResult.DownloadMbps } elseif ($libreResult -and $libreResult.DownloadMbps) { [double]$libreResult.DownloadMbps } else { $null }
+        $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
+        $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
+        $currPing = if ($ooklaResult -and $null -ne $ooklaResult.PingMs) { [double]$ooklaResult.PingMs } elseif ($cfResult -and $null -ne $cfResult.PingMs) { [double]$cfResult.PingMs } elseif ($libreResult -and $null -ne $libreResult.PingMs) { [double]$libreResult.PingMs } elseif ($cf1111) { [double]$cf1111.AvgMs } else { $null }
+
         try {
             $histReadFile = Get-ArsenikSpeedHistoryPath -ForRead
-            $histWriteFile = Get-ArsenikSpeedHistoryPath
-            $histDir = Split-Path -Parent $histWriteFile
             $prevEntries = [System.Collections.Generic.List[PSCustomObject]]::new()
             if (-not [string]::IsNullOrWhiteSpace($histReadFile) -and [System.IO.File]::Exists($histReadFile)) {
-                foreach ($hl in ([System.IO.File]::ReadAllLines($histReadFile) | Select-Object -Last 10)) {
-                    try { $o = $hl | ConvertFrom-Json -ErrorAction SilentlyContinue; if ($o) { $prevEntries.Add($o) } } catch { $null = $_ }
+                $nonEmptyHistLines = [System.IO.File]::ReadAllLines($histReadFile) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 10
+                foreach ($hl in $nonEmptyHistLines) {
+                    try { $o = $hl | ConvertFrom-Json -ErrorAction Stop; if ($o) { $prevEntries.Add($o) } } catch { $null = $_ }
                 }
             }
-            $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
-            $sameModeEntries = @($prevEntries | Where-Object { $_.Mode -eq $currMode })
+            $sameModeEntries = @($prevEntries | Where-Object { (& $getHistProp $_ 'Mode') -eq $currMode })
             $prevEntry = if ($sameModeEntries.Count -gt 0) { $sameModeEntries[$sameModeEntries.Count - 1] } elseif ($prevEntries.Count -gt 0) { $prevEntries[$prevEntries.Count - 1] } else { $null }
-            $currDl   = if ($ooklaResult -and $ooklaResult.DownloadMbps) { [double]$ooklaResult.DownloadMbps } elseif ($cfResult -and $cfResult.DownloadMbps) { [double]$cfResult.DownloadMbps } elseif ($libreResult -and $libreResult.DownloadMbps) { [double]$libreResult.DownloadMbps } else { $null }
-            $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
-            $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
-            $currPing = if ($ooklaResult -and $null -ne $ooklaResult.PingMs) { [double]$ooklaResult.PingMs } elseif ($cfResult -and $null -ne $cfResult.PingMs) { [double]$cfResult.PingMs } elseif ($libreResult -and $null -ne $libreResult.PingMs) { [double]$libreResult.PingMs } elseif ($cf1111) { [double]$cf1111.AvgMs } else { $null }
+            $prevDl = & $getHistProp $prevEntry 'DownloadMbps'
+            $prevPing = & $getHistProp $prevEntry 'PingMs'
 
-            if ($prevEntry -and $null -ne $currDl -and $null -ne $prevEntry.DownloadMbps) {
-                $dDl = [math]::Round($currDl - [double]$prevEntry.DownloadMbps, 1)
+            if ($prevEntry -and $null -ne $currDl -and $null -ne $prevDl) {
+                $dDl = [math]::Round($currDl - [double]$prevDl, 1)
                 $dSign = if ($dDl -ge 0) { '+' } else { '' }
-                $pDiff = if ($null -ne $currPing -and $null -ne $prevEntry.PingMs) {
-                    $dp = [math]::Round($currPing - [double]$prevEntry.PingMs, 1)
+                $pDiff = if ($null -ne $currPing -and $null -ne $prevPing) {
+                    $dp = [math]::Round($currPing - [double]$prevPing, 1)
                     $pSign = if ($dp -ge 0) { '+' } else { '' }
                     (" | Ping: {0}{1} ms" -f $pSign, $dp)
                 } else { '' }
-                $histDls = @($prevEntries | Where-Object { $null -ne $_.DownloadMbps } | ForEach-Object { [double]$_.DownloadMbps })
+                $histDls = @(foreach ($pe in $prevEntries) { $v = & $getHistProp $pe 'DownloadMbps'; if ($null -ne $v) { [double]$v } })
                 if ($null -ne $currDl) { $histDls += $currDl }
                 $spark = if ($histDls.Count -gt 1) { '  Trend: ' + (Format-ArsenikSparkline -Values $histDls) } else { '' }
                 $prevComparisonText = "Indirme {0}{1} Mbps{2}{3}" -f $dSign, $dDl, $pDiff, $spark
             }
+        } catch { $null = $_ }
 
+        try {
             if ($null -ne $currDl -or $null -ne $currPing) {
+                $histWriteFile = Get-ArsenikSpeedHistoryPath
+                $histDir = Split-Path -Parent $histWriteFile
                 if ($histDir -and -not [System.IO.Directory]::Exists($histDir)) { $null = New-Item -Path $histDir -ItemType Directory -Force }
-                $rawGrade = if ($waveformResult -and $waveformResult.OfficialGrade -and $waveformResult.OfficialGrade -ne 'Olculemedi') { $waveformResult.OfficialGrade } elseif ($ooklaResult -and $ooklaResult.OfficialWaveformGrade) { $ooklaResult.OfficialWaveformGrade } elseif ($waveformResult -and $waveformResult.Grade -and $waveformResult.Grade -ne 'Olculemedi') { $waveformResult.Grade } elseif ($ooklaResult -and $ooklaResult.Grade -and $ooklaResult.Grade -ne 'Olculemedi') { $ooklaResult.Grade } else { $null }
+                $wfOfficialGrade = & $getHistProp $waveformResult 'OfficialGrade'
+                $wfGrade         = & $getHistProp $waveformResult 'Grade'
+                $okOfficialGrade = & $getHistProp $ooklaResult 'OfficialWaveformGrade'
+                $okGrade         = & $getHistProp $ooklaResult 'Grade'
+                $rawGrade = if ($wfOfficialGrade -and $wfOfficialGrade -ne 'Olculemedi') { $wfOfficialGrade } elseif ($okOfficialGrade) { $okOfficialGrade } elseif ($wfGrade -and $wfGrade -ne 'Olculemedi') { $wfGrade } elseif ($okGrade -and $okGrade -ne 'Olculemedi') { $okGrade } else { $null }
                 $rec = [pscustomobject]@{
                     Timestamp    = (Get-Date).ToString('o')
                     Mode         = $currMode
@@ -2832,8 +2864,8 @@ function global:hiz-capraz {
                     FastMbps     = if ($fastResult -and $fastResult.DownloadMbps) { [double]$fastResult.DownloadMbps } else { $null }
                     PingMs       = $currPing
                     JitterMs     = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult) { [double]$ooklaResult.JitterMs } else { $null }
-                    DeltaDownMs  = if ($waveformResult) { $waveformResult.DeltaDown } else { $null }
-                    DeltaUpMs    = if ($waveformResult) { $waveformResult.DeltaUp } else { $null }
+                    DeltaDownMs  = & $getHistProp $waveformResult 'DeltaDown'
+                    DeltaUpMs    = & $getHistProp $waveformResult 'DeltaUp'
                     Grade        = $rawGrade
                     Confidence   = if ($Quick -and -not $runAll) { 'QUICK' } else { $confLabel }
                     ISP          = if ($netCtx) { $netCtx.ISP } else { $null }
@@ -3070,7 +3102,7 @@ function global:waveform {
         [switch]$Quiet,
         [switch]$SkipDownload,
         [switch]$SkipUpload,
-        [ValidateRange(1, 30)]
+        [ValidateRange(3, 30)]
         [int]$LoadSeconds = 5
     )
 

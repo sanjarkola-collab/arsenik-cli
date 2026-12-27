@@ -3,14 +3,9 @@
 #  Clean, borderless Tokyo Night / Arsenik Night typography & micro-widgets
 # ==============================================================================
 
-$script:curTheme  = if (Test-Path -LiteralPath 'Variable:\global:ArsenikTheme')  { Get-Variable -Name 'ArsenikTheme'  -Scope Global -ValueOnly } else { $null }
-$script:curGlyphs = if (Test-Path -LiteralPath 'Variable:\global:ArsenikGlyphs') { Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly } else { $null }
-if ($global:ArsenikUiLoaded -and ($script:curTheme -is [System.Collections.IDictionary]) -and $script:curTheme.Count -gt 0 -and ($script:curGlyphs -is [System.Collections.IDictionary]) -and $script:curGlyphs.Count -gt 0) { return }
-$global:ArsenikUiLoaded = $true
-
 $script:ArsenikEsc = [char]0x1b
 
-$global:ArsenikTheme = @{
+$script:defaultTheme = @{
     Reset  = "$($script:ArsenikEsc)[0m"
     Bold   = "$($script:ArsenikEsc)[1m"
     Dim    = "$($script:ArsenikEsc)[2m"
@@ -26,7 +21,7 @@ $global:ArsenikTheme = @{
     White  = "$($script:ArsenikEsc)[38;2;230;235;255m"
 }
 
-$global:ArsenikGlyphs = @{
+$script:defaultGlyphs = @{
     TL    = [char]0x256D
     BL    = [char]0x2570
     H     = [char]0x2500
@@ -36,6 +31,43 @@ $global:ArsenikGlyphs = @{
     Empty = [char]0x2591
     Arrow = [char]0x2192
 }
+
+$script:uiLoaded  = if (Test-Path -LiteralPath 'Variable:\global:ArsenikUiLoaded') { [bool](Get-Variable -Name 'ArsenikUiLoaded' -Scope Global -ValueOnly) } else { $false }
+$script:curTheme  = if (Test-Path -LiteralPath 'Variable:\global:ArsenikTheme')    { Get-Variable -Name 'ArsenikTheme'  -Scope Global -ValueOnly } else { $null }
+$script:curGlyphs = if (Test-Path -LiteralPath 'Variable:\global:ArsenikGlyphs')   { Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly } else { $null }
+
+$script:themeReady = ($script:curTheme -is [System.Collections.IDictionary])
+if ($script:themeReady) {
+    foreach ($k in $script:defaultTheme.Keys) {
+        if (-not $script:curTheme.Contains($k)) { $script:themeReady = $false; break }
+    }
+}
+$script:glyphsReady = ($script:curGlyphs -is [System.Collections.IDictionary])
+if ($script:glyphsReady) {
+    foreach ($k in $script:defaultGlyphs.Keys) {
+        if (-not $script:curGlyphs.Contains($k)) { $script:glyphsReady = $false; break }
+    }
+}
+if ($script:uiLoaded -and $script:themeReady -and $script:glyphsReady) { return }
+
+if (-not ($script:curTheme -is [System.Collections.IDictionary])) {
+    $script:curTheme = @{}
+    Set-Variable -Name 'ArsenikTheme' -Scope Global -Value $script:curTheme
+}
+foreach ($k in $script:defaultTheme.Keys) {
+    if (-not $script:curTheme.Contains($k)) { $script:curTheme[$k] = $script:defaultTheme[$k] }
+}
+
+if (-not ($script:curGlyphs -is [System.Collections.IDictionary])) {
+    $script:curGlyphs = @{}
+    Set-Variable -Name 'ArsenikGlyphs' -Scope Global -Value $script:curGlyphs
+}
+foreach ($k in $script:defaultGlyphs.Keys) {
+    if (-not $script:curGlyphs.Contains($k)) { $script:curGlyphs[$k] = $script:defaultGlyphs[$k] }
+}
+
+if ($script:uiLoaded) { return }
+Set-Variable -Name 'ArsenikUiLoaded' -Scope Global -Value $true
 
 function global:Get-ArsenikColor {
     [CmdletBinding()]

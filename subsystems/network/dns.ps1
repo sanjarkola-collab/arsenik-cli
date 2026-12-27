@@ -51,6 +51,7 @@ function global:ConvertFrom-ArsenikDnsWireResponse {
     )
 
     if ($null -eq $Bytes -or $Bytes.Length -lt 12) { return $null }
+    if (($Bytes[2] -band 0x80) -eq 0) { return $null }
     $rcode = $Bytes[3] -band 0x0F
     if ($rcode -ne 0) { return $null }
 
@@ -90,14 +91,15 @@ function global:ConvertFrom-ArsenikDnsWireResponse {
         $pos = & $skipName $Bytes $pos
         if ($pos -lt 0 -or ($pos + 10) -gt $Bytes.Length) { break }
         $rType = ([int]$Bytes[$pos] -shl 8) -bor [int]$Bytes[$pos + 1]
+        $rClass = ([int]$Bytes[$pos + 2] -shl 8) -bor [int]$Bytes[$pos + 3]
         $rdLen = ([int]$Bytes[$pos + 8] -shl 8) -bor [int]$Bytes[$pos + 9]
         $pos += 10
         if ($rdLen -lt 0 -or ($pos + $rdLen) -gt $Bytes.Length) { break }
-        if ($rType -eq 1 -and $rdLen -eq 4 -and -not $ipv4) {
+        if ($rClass -eq 1 -and $rType -eq 1 -and $rdLen -eq 4 -and -not $ipv4) {
             $addrBytes = [byte[]]::new(4)
             [Array]::Copy($Bytes, $pos, $addrBytes, 0, 4)
             $ipv4 = ([System.Net.IPAddress]::new($addrBytes)).IPAddressToString
-        } elseif ($rType -eq 28 -and $rdLen -eq 16 -and -not $ipv6) {
+        } elseif ($rClass -eq 1 -and $rType -eq 28 -and $rdLen -eq 16 -and -not $ipv6) {
             $addrBytes = [byte[]]::new(16)
             [Array]::Copy($Bytes, $pos, $addrBytes, 0, 16)
             $ipv6 = ([System.Net.IPAddress]::new($addrBytes)).IPAddressToString
@@ -125,6 +127,7 @@ function global:Invoke-ArsenikDotQuery {
     try {
         $connTask = $tcp.ConnectAsync($ServerHost, 853)
         if (-not $connTask.Wait($TimeoutMs)) {
+            $null = $connTask.ContinueWith([Action[System.Threading.Tasks.Task]]{ param($t) $null = $t.Exception }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted)
             throw "DoT baglanti zaman asimi ($ServerHost`:853)"
         }
         $tcp.ReceiveTimeout = $TimeoutMs
@@ -135,7 +138,11 @@ function global:Invoke-ArsenikDotQuery {
             if ([Enum]::IsDefined([System.Security.Authentication.SslProtocols], 'Tls13')) {
                 $sslProto = $sslProto -bor ([System.Security.Authentication.SslProtocols]'Tls13')
             }
-            $ssl.AuthenticateAsClient($ServerHost, $null, $sslProto, $false)
+            $authTask = $ssl.AuthenticateAsClientAsync($ServerHost, $null, $sslProto, $false)
+            if (-not $authTask.Wait($TimeoutMs)) {
+                $null = $authTask.ContinueWith([Action[System.Threading.Tasks.Task]]{ param($t) $null = $t.Exception }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted)
+                throw "DoT TLS el sikisma zaman asimi ($ServerHost`:853)"
+            }
             $pkt = [byte[]]::new(2 + $WireQuery.Length)
             $pkt[0] = [byte](($WireQuery.Length -shr 8) -band 0xFF)
             $pkt[1] = [byte]($WireQuery.Length -band 0xFF)
@@ -177,6 +184,8 @@ function global:dnstest {
         [string]$NextDnsProfileId = ''
     )
 
+    $Domain = if ($null -eq $Domain) { '' } else { $Domain.Trim() }
+    $lookupDomain = $Domain.TrimEnd('.')
     Write-ArsenikBanner -Title ("DNS & DoH COZUMLEME TESTI ($Domain)") -Accent 'Cyan'
 
     $nextDnsProfile = $NextDnsProfileId
@@ -191,13 +200,18 @@ function global:dnstest {
             }
         } catch { $null = $_ }
     }
-    $nextDnsPath = if (-not [string]::IsNullOrWhiteSpace($nextDnsProfile)) { "$($nextDnsProfile.Trim())/dns-query" } else { 'dns-query' }
+    $cleanNextDnsProfile = if (-not [string]::IsNullOrWhiteSpace($nextDnsProfile)) { $nextDnsProfile.Trim().Trim('/') } else { '' }
+    $nextDnsPath = if (-not [string]::IsNullOrWhiteSpace($cleanNextDnsProfile)) { "${cleanNextDnsProfile}/dns-query" } else { 'dns-query' }
 
-    $wireQuery = $null
-    $dnsParam = $null
+    $wireQueryA = $null
+    $dnsParamA = $null
+    $wireQueryAAAA = $null
+    $dnsParamAAAA = $null
     try {
-        $wireQuery = ConvertTo-ArsenikDnsWireQuery -Domain $Domain -QueryType 1
-        $dnsParam = [Convert]::ToBase64String($wireQuery).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        $wireQueryA = ConvertTo-ArsenikDnsWireQuery -Domain $Domain -QueryType 1
+        $dnsParamA = [Convert]::ToBase64String($wireQueryA).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+        $wireQueryAAAA = ConvertTo-ArsenikDnsWireQuery -Domain $Domain -QueryType 28
+        $dnsParamAAAA = [Convert]::ToBase64String($wireQueryAAAA).TrimEnd('=').Replace('+', '-').Replace('/', '_')
     } catch {
         Write-KaanProfileTrace -Scope 'DnsBench' -Message "DNS wire sorgusu olusturulamadi ($Domain): $($_.Exception.Message)"
         Write-ArsenikKV -Key 'Hata' -Value $_.Exception.Message -ValueColor 'Red'
@@ -229,6 +243,52 @@ function global:dnstest {
         }
     }
 
+    $sendWireDoh = {
+        param($Client, [hashtable]$Endpoint, [byte[]]$WireBytes, [string]$B64Param)
+        if ($Endpoint.RequiresHttp2 -and -not $supportsHttp2 -and -not [string]::IsNullOrWhiteSpace($Endpoint.DotHost)) {
+            # .NET Framework 4.8 (WinPS 5.1) lacks HTTP/2; Quad9 DoH requires HTTP/2 (returns 505 on HTTP/1.1),
+            # so query Quad9 over RFC 7858 DNS-over-TLS (port 853) using the same RFC 1035 wire query.
+            return [pscustomobject]@{
+                Ok = $true
+                Ip = (Invoke-ArsenikDotQuery -ServerHost $Endpoint.DotHost -WireQuery $WireBytes -TimeoutMs 4000)
+            }
+        }
+        if (-not $Client) { return [pscustomobject]@{ Ok = $false; Ip = $null } }
+        $reqUrl = "$($Endpoint.Url)?dns=$B64Param"
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $reqUrl)
+        try {
+            if ($null -ne $Client.PSObject.Properties['DefaultRequestVersion'] -and $null -ne $Client.DefaultRequestVersion) {
+                $req.Version = $Client.DefaultRequestVersion
+            }
+            if ($null -ne $Client.PSObject.Properties['DefaultVersionPolicy'] -and $null -ne $Client.DefaultVersionPolicy) {
+                $req.VersionPolicy = $Client.DefaultVersionPolicy
+            }
+            $null = $req.Headers.TryAddWithoutValidation('Accept', 'application/dns-message')
+            $resp = $Client.SendAsync($req).GetAwaiter().GetResult()
+            try {
+                if ($resp.IsSuccessStatusCode) {
+                    $respBytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                    return [pscustomobject]@{
+                        Ok = $true
+                        Ip = (ConvertFrom-ArsenikDnsWireResponse -Bytes $respBytes)
+                    }
+                } elseif ([int]$resp.StatusCode -eq 505 -and -not [string]::IsNullOrWhiteSpace($Endpoint.DotHost)) {
+                    return [pscustomobject]@{
+                        Ok = $true
+                        Ip = (Invoke-ArsenikDotQuery -ServerHost $Endpoint.DotHost -WireQuery $WireBytes -TimeoutMs 4000)
+                    }
+                } else {
+                    Write-KaanProfileTrace -Scope 'DnsBench' -Message "DoH HTTP $([int]$resp.StatusCode) ($($Endpoint.Name) / $Domain)"
+                    return [pscustomobject]@{ Ok = $false; Ip = $null }
+                }
+            } finally {
+                if ($resp) { $resp.Dispose() }
+            }
+        } finally {
+            $req.Dispose()
+        }
+    }
+
     $fastestName = $null
     $fastestMs = 999999.0
     try {
@@ -236,42 +296,18 @@ function global:dnstest {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $ipStr = 'Cozulemedi'
             try {
-                if ($ep.Type -eq 'System') {
-                    $addrs = [System.Net.Dns]::GetHostAddresses($Domain)
+                if ($ep.ContainsKey('Type') -and $ep['Type'] -eq 'System') {
+                    $addrs = [System.Net.Dns]::GetHostAddresses($lookupDomain)
                     if ($addrs -and $addrs.Count -gt 0) { $ipStr = $addrs[0].IPAddressToString }
-                } elseif ($ep.RequiresHttp2 -and -not $supportsHttp2 -and -not [string]::IsNullOrWhiteSpace($ep.DotHost)) {
-                    # .NET Framework 4.8 (WinPS 5.1) lacks HTTP/2; Quad9 DoH requires HTTP/2 (returns 505 on HTTP/1.1),
-                    # so query Quad9 over RFC 7858 DNS-over-TLS (port 853) using the same RFC 1035 wire query.
-                    $dotIp = Invoke-ArsenikDotQuery -ServerHost $ep.DotHost -WireQuery $wireQuery -TimeoutMs 4000
-                    if (-not [string]::IsNullOrWhiteSpace($dotIp)) { $ipStr = $dotIp }
-                } elseif ($dohClient) {
-                    $reqUrl = "$($ep.Url)?dns=$dnsParam"
-                    $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $reqUrl)
-                    try {
-                        if ($null -ne $dohClient.PSObject.Properties['DefaultRequestVersion'] -and $null -ne $dohClient.DefaultRequestVersion) {
-                            $req.Version = $dohClient.DefaultRequestVersion
+                } else {
+                    $qRes = & $sendWireDoh $dohClient $ep $wireQueryA $dnsParamA
+                    if ($qRes -and -not [string]::IsNullOrWhiteSpace($qRes.Ip)) {
+                        $ipStr = $qRes.Ip
+                    } elseif ($qRes -and $qRes.Ok -and $wireQueryAAAA) {
+                        $qRes6 = & $sendWireDoh $dohClient $ep $wireQueryAAAA $dnsParamAAAA
+                        if ($qRes6 -and -not [string]::IsNullOrWhiteSpace($qRes6.Ip)) {
+                            $ipStr = $qRes6.Ip
                         }
-                        if ($null -ne $dohClient.PSObject.Properties['DefaultVersionPolicy'] -and $null -ne $dohClient.DefaultVersionPolicy) {
-                            $req.VersionPolicy = $dohClient.DefaultVersionPolicy
-                        }
-                        $null = $req.Headers.TryAddWithoutValidation('Accept', 'application/dns-message')
-                        $resp = $dohClient.SendAsync($req).GetAwaiter().GetResult()
-                        try {
-                            if ($resp.IsSuccessStatusCode) {
-                                $respBytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
-                                $wireIp = ConvertFrom-ArsenikDnsWireResponse -Bytes $respBytes
-                                if (-not [string]::IsNullOrWhiteSpace($wireIp)) { $ipStr = $wireIp }
-                            } elseif ([int]$resp.StatusCode -eq 505 -and -not [string]::IsNullOrWhiteSpace($ep.DotHost)) {
-                                $dotIp = Invoke-ArsenikDotQuery -ServerHost $ep.DotHost -WireQuery $wireQuery -TimeoutMs 4000
-                                if (-not [string]::IsNullOrWhiteSpace($dotIp)) { $ipStr = $dotIp }
-                            } else {
-                                Write-KaanProfileTrace -Scope 'DnsBench' -Message "DoH HTTP $([int]$resp.StatusCode) ($($ep.Name) / $Domain)"
-                            }
-                        } finally {
-                            if ($resp) { $resp.Dispose() }
-                        }
-                    } finally {
-                        $req.Dispose()
                     }
                 }
             } catch {

@@ -2095,13 +2095,38 @@ Describe 'Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance
             $ipA = ConvertFrom-ArsenikDnsWireResponse -Bytes $ms.ToArray()
             $ms.Dispose()
 
-            # NXDOMAIN (RCODE=3) and truncated packet must return $null safely
+            # NXDOMAIN (RCODE=3), query packet (QR=0), non-IN class, and truncated packet must return $null safely
             $nx = [byte[]]@(0x00,0x00, 0x81,0x83, 0x00,0x01, 0x00,0x01, 0x00,0x00, 0x00,0x00)
             $nxRes = ConvertFrom-ArsenikDnsWireResponse -Bytes $nx
             $truncRes = ConvertFrom-ArsenikDnsWireResponse -Bytes ([byte[]]@(0x00,0x01,0x02))
+
+            $msQr0 = [IO.MemoryStream]::new()
+            $msQr0.Write([byte[]]@(0x00,0x00, 0x01,0x00, 0x00,0x01, 0x00,0x01, 0x00,0x00, 0x00,0x00), 0, 12)
+            $msQr0.Write($q, 12, $q.Length - 12)
+            $msQr0.Write([byte[]]@(0xC0,0x0C, 0x00,0x01, 0x00,0x01, 0x00,0x00,0x00,0x3C, 0x00,0x04, 93,184,216,34), 0, 16)
+            $qr0Res = ConvertFrom-ArsenikDnsWireResponse -Bytes $msQr0.ToArray()
+            $msQr0.Dispose()
+
+            $msCh = [IO.MemoryStream]::new()
+            $msCh.Write([byte[]]@(0x00,0x00, 0x81,0x80, 0x00,0x01, 0x00,0x01, 0x00,0x00, 0x00,0x00), 0, 12)
+            $msCh.Write($q, 12, $q.Length - 12)
+            # CLASS=CH(3) instead of IN(1) must be ignored
+            $msCh.Write([byte[]]@(0xC0,0x0C, 0x00,0x01, 0x00,0x03, 0x00,0x00,0x00,0x3C, 0x00,0x04, 93,184,216,34), 0, 16)
+            $chRes = ConvertFrom-ArsenikDnsWireResponse -Bytes $msCh.ToArray()
+            $msCh.Dispose()
+
+            # Synthetic AAAA (Type 28) query + response (2001:4860:4860::8888)
+            $q6 = ConvertTo-ArsenikDnsWireQuery -Domain 'ipv6.google.com' -QueryType 28
+            $ms6 = [IO.MemoryStream]::new()
+            $ms6.Write([byte[]]@(0x00,0x00, 0x81,0x80, 0x00,0x01, 0x00,0x01, 0x00,0x00, 0x00,0x00), 0, 12)
+            $ms6.Write($q6, 12, $q6.Length - 12)
+            $ms6.Write([byte[]]@(0xC0,0x0C, 0x00,0x1C, 0x00,0x01, 0x00,0x00,0x00,0x3C, 0x00,0x10, 0x20,0x01,0x48,0x60,0x48,0x60,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x88,0x88), 0, 28)
+            $ip6 = ConvertFrom-ArsenikDnsWireResponse -Bytes $ms6.ToArray()
+            $ms6.Dispose()
+
             $badDomainThrew = $false
             try { $null = ConvertTo-ArsenikDnsWireQuery -Domain 'bad domain.com' } catch { $badDomainThrew = $true }
-            Write-Output ('DNSWIRE_OK:' + ($qOk -and $ipA -eq '93.184.216.34' -and $null -eq $nxRes -and $null -eq $truncRes -and $badDomainThrew))
+            Write-Output ('DNSWIRE_OK:' + ($qOk -and $ipA -eq '93.184.216.34' -and $ip6 -eq '2001:4860:4860::8888' -and $null -eq $nxRes -and $null -eq $qr0Res -and $null -eq $chRes -and $null -eq $truncRes -and $badDomainThrew))
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'DNSWIRE_OK:True'
@@ -2136,5 +2161,58 @@ Describe 'Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'SEC_OK:True'
+    }
+
+    It 'F29.5: ui.ps1 loads cleanly under StrictMode and repairs partially populated theme/glyph dictionaries' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            $ErrorActionPreference = 'Stop'
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            $th1 = Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly
+            $gl1 = Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly
+            $freshOk = ($th1.ContainsKey('Reset') -and $gl1.ContainsKey('H'))
+            Set-Variable -Name 'ArsenikTheme' -Scope Global -Value @{ Reset = '' }
+            Set-Variable -Name 'ArsenikGlyphs' -Scope Global -Value @{ TL = '+' }
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            Write-ArsenikBanner -Title 'StrictPartialTest' | Out-Null
+            $th2 = Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly
+            $gl2 = Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly
+            $repairedOk = ($th2.ContainsKey('Cyan') -and $gl2.ContainsKey('H') -and $gl2['TL'] -eq '+')
+            Write-Output ('UI_STRICT_OK:' + ($freshOk -and $repairedOk))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'UI_STRICT_OK:True'
+    }
+
+    It 'F29.6: Show-ArsenikSpeedHistory and hiz-capraz handle sparse JSONL + trailing blanks under StrictMode and align waveform LoadSeconds range' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            Set-StrictMode -Version Latest
+            $ErrorActionPreference = 'Stop'
+            $tmpHist = Join-Path ([IO.Path]::GetTempPath()) ("arsenik_f29_sparse_" + [guid]::NewGuid().ToString('N') + ".jsonl")
+            [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $tmpHist, 'Process')
+            try {
+                [IO.File]::WriteAllText($tmpHist, '{"Timestamp":"2026-12-27T10:00:00Z","DownloadMbps":400}' + "`r`n`r`n`r`n", [Text.UTF8Encoding]::new($false))
+                $showOut = (Show-ArsenikSpeedHistory -HistoryPath $tmpHist -Last 5 6>&1 | Out-String)
+                $showOk = ($showOut -match '2026-12-27')
+                $badLastThrew = $false
+                try { Show-ArsenikSpeedHistory -HistoryPath $tmpHist -Last 0 } catch { $badLastThrew = $true }
+                function global:Get-ArsenikNetworkContext { $null = $args; $null }
+                function global:Invoke-KaanProfileCloudflareSpeed { $null = $args; [pscustomobject]@{ Status='Success'; Engine='Mock'; Colo='IST'; PingMs=10.0; JitterMs=1.0; PingSamples=5; DownloadMbps=500.0; UploadMbps=50.0; LoadedDownloadPingMs=12.0; LoadedUploadPingMs=14.0; DownloadDeltaMs=2.0; UploadDeltaMs=4.0; Grade='A+'; OfficialWaveformGrade='A+'; RateLimited=$false } }
+                function global:Invoke-ArsenikPingZeroEngine { $null = $args; [pscustomobject]@{ Status='Success'; BestAvgMs=10.0; BestP95Ms=12.0; BestHub='Mock'; JitterMs=1.0; GamingGrade='Kusursuz'; Targets=@() } }
+                $null = hiz-capraz -Quick -CooldownSec 0
+                $nonEmpty = @([IO.File]::ReadAllLines($tmpHist) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $wfRange = (Get-Command waveform).Parameters['LoadSeconds'].Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateRangeAttribute] }
+                $rangeOk = ($null -ne $wfRange -and $wfRange.MinRange -eq 3 -and $wfRange.MaxRange -eq 30)
+                Write-Output ('SPARSE_OK:' + ($showOk -and $badLastThrew -and $nonEmpty.Count -eq 2 -and $rangeOk))
+            } finally {
+                [Environment]::SetEnvironmentVariable('ARSENIK_SPEED_HISTORY_PATH', $null, 'Process')
+                Remove-Item -LiteralPath $tmpHist -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'SPARSE_OK:True'
     }
 }
