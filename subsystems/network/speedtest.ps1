@@ -802,7 +802,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
                         if ($live.Count -eq 0) { break }
                         $now = $sw.Elapsed.TotalMilliseconds
                         if ($null -eq $probe -and $now -ge $nextProbeAt) {
-                            $probe = [pscustomobject]@{ Start = $now; Task = $probeClient.GetAsync("$base/__down?bytes=0", $headersRead) }
+                            $probe = [pscustomobject]@{ Start = $now; Task = $probeClient.GetAsync("$base/__down?bytes=0", $headersRead, $cts.Token) }
                             if ($gwPinger -and $null -eq $gwTask) {
                                 try { $gwTask = $gwPinger.SendPingAsync($gwIp, 400) } catch { $gwTask = $null }
                             }
@@ -863,7 +863,13 @@ function global:Invoke-KaanProfileCloudflareSpeed {
                             }
                             'read' {
                                 $role.Response.Dispose()
-                                & $startStream $role
+                                $role.Response = $null
+                                if ($ok) {
+                                    & $startStream $role
+                                } else {
+                                    $rejected++
+                                    & $retire $role $null
+                                }
                             }
                             'post' {
                                 if ($ok -and $role.Task.Result.IsSuccessStatusCode) {
@@ -1677,7 +1683,7 @@ function global:Get-ArsenikNetworkContext {
                 if ($ndRaw.Trim().StartsWith('{')) {
                     $ndObj = $ndRaw | ConvertFrom-Json -ErrorAction SilentlyContinue
                 } else {
-                    $xhrMatch = [regex]::Match($ndRaw, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                    $xhrMatch = [regex]::Match($ndRaw, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
                     if ($xhrMatch.Success) {
                         $ndRaw2 = & $fetchWithTimeout $metaClient $xhrMatch.Value 1500 -AcceptJson
                         if (-not [string]::IsNullOrWhiteSpace($ndRaw2) -and $ndRaw2.Trim().StartsWith('{')) {
@@ -1706,16 +1712,17 @@ function global:Get-ArsenikNetworkContext {
     if ($ownsClient -and $metaClient) { $metaClient.Dispose() }
 
     # Expanded DnsProvider classification across ALL signals
+    $dnsRxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
     $dnsTxtFinal = (@($ctx.SystemDns) + @($ctx.AllSystemDns) + @($ctx.LocalDnsProxy) + @($ctx.DohServers) + @($ctx.EgressDns) + @($ctx.EgressDnsPtr)) -join ' '
-    if ([regex]::IsMatch($dnsTxtFinal, 'nextdns|45\.90\.28\.|45\.90\.30\.|45\.11\.106\.|185\.40\.106\.|45\.136\.155\.|2a07:a8c0:|2a07:a8c1:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    if ([regex]::IsMatch($dnsTxtFinal, 'nextdns|45\.90\.28\.|45\.90\.30\.|45\.11\.106\.|185\.40\.106\.|45\.136\.155\.|2a07:a8c0:|2a07:a8c1:', $dnsRxOpts)) {
         $ctx.DnsProvider = 'NextDNS'
-    } elseif ([regex]::IsMatch($dnsTxtFinal, 'cloudflare|one\.one|1\.1\.1\.1|1\.0\.0\.1|2606:4700:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'cloudflare|one\.one|1\.1\.1\.1|1\.0\.0\.1|2606:4700:', $dnsRxOpts)) {
         $ctx.DnsProvider = 'Cloudflare'
-    } elseif ([regex]::IsMatch($dnsTxtFinal, 'google|8\.8\.8\.8|8\.8\.4\.4|2001:4860:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'google|8\.8\.8\.8|8\.8\.4\.4|2001:4860:', $dnsRxOpts)) {
         $ctx.DnsProvider = 'Google'
-    } elseif ([regex]::IsMatch($dnsTxtFinal, 'quad9|9\.9\.9\.9|149\.112\.112\.|2620:fe::', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'quad9|9\.9\.9\.9|149\.112\.112\.|2620:fe::', $dnsRxOpts)) {
         $ctx.DnsProvider = 'Quad9'
-    } elseif ([regex]::IsMatch($dnsTxtFinal, 'adguard|94\.140\.14\.|94\.140\.15\.|2a10:50c0:', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+    } elseif ([regex]::IsMatch($dnsTxtFinal, 'adguard|94\.140\.14\.|94\.140\.15\.|2a10:50c0:', $dnsRxOpts)) {
         $ctx.DnsProvider = 'AdGuard'
     }
     return [pscustomobject]$ctx
@@ -2011,7 +2018,7 @@ function global:Invoke-ArsenikFastEngine {
     } catch {
         Write-KaanProfileTrace -Scope 'FastCom' -Message "Fast.com dinamik token alinamadi: $($_.Exception.Message)"
     }
-    foreach ($fbToken in @('YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm', 'dG9rZW46IldYVjR5ZkJBNVgi')) {
+    foreach ($fbToken in @('YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm')) {
         if (-not $fastTokens.Contains($fbToken)) { $fastTokens.Add($fbToken) }
     }
 
@@ -2271,7 +2278,11 @@ function global:Show-ArsenikSpeedHistory {
         [int]$Last = 10
     )
 
-    $histFile = Join-Path (Join-Path (Get-KaanProfileRoot) 'data') 'speed_history.jsonl'
+    $histRoot = Get-KaanProfileRoot
+    if ([string]::IsNullOrWhiteSpace($histRoot)) {
+        $histRoot = Join-Path $env:LOCALAPPDATA 'KaanUtil'
+    }
+    $histFile = Join-Path (Join-Path $histRoot 'data') 'speed_history.jsonl'
     if (-not [System.IO.File]::Exists($histFile)) {
         Write-Host ("  {0} Henuz kayitli hiz testi gecmisi bulunamadi ({1})." -f (Format-ArsenikBadge -Text 'BOS' -Level 'Info'), $histFile)
         return
@@ -2819,6 +2830,7 @@ function global:hiz-capraz {
         $confBadge = Format-ArsenikBadge -Text $confLabel -Level $confLevel
         $confDetail = "{0} hiz motoru | Sogutma: {1}s | HTTP 429: {2}" -f $bwEnginesOk, $CooldownSec, $(if ($no429) { 'Yok' } else { 'Var (Yedeklendi)' })
         Write-ArsenikKV -Key 'Olcum Guveni' -KeyWidth 20 -Value ("{0} {1}" -f $confBadge, $confDetail) -ValueColor 'Text'
+        Write-ArsenikSectionEnd
 
         # 4-Scenario Readiness Scorecard
         Write-ArsenikSection -Title 'SENARYO UYGUNLUGU' -Accent 'Purple'
@@ -2866,7 +2878,11 @@ function global:hiz-capraz {
     # History comparison & append (both Full and Quick runs)
     if ($runAll -or $Quick) {
         try {
-            $histDir = Join-Path (Get-KaanProfileRoot) 'data'
+            $histRoot = Get-KaanProfileRoot
+            if ([string]::IsNullOrWhiteSpace($histRoot)) {
+                $histRoot = Join-Path $env:LOCALAPPDATA 'KaanUtil'
+            }
+            $histDir = Join-Path $histRoot 'data'
             $histFile = Join-Path $histDir 'speed_history.jsonl'
             $prevEntries = [System.Collections.Generic.List[PSCustomObject]]::new()
             if ([System.IO.File]::Exists($histFile)) {
@@ -2901,7 +2917,7 @@ function global:hiz-capraz {
                 $rawGrade = if ($waveformResult -and $waveformResult.OfficialGrade -and $waveformResult.OfficialGrade -ne 'Olculemedi') { $waveformResult.OfficialGrade } elseif ($ooklaResult -and $ooklaResult.OfficialWaveformGrade) { $ooklaResult.OfficialWaveformGrade } elseif ($waveformResult -and $waveformResult.Grade -and $waveformResult.Grade -ne 'Olculemedi') { $waveformResult.Grade } elseif ($ooklaResult -and $ooklaResult.Grade -and $ooklaResult.Grade -ne 'Olculemedi') { $ooklaResult.Grade } else { $null }
                 $rec = [pscustomobject]@{
                     Timestamp    = (Get-Date).ToString('o')
-                    Mode         = if ($Quick) { 'Quick' } else { 'Full' }
+                    Mode         = $currMode
                     DownloadMbps = $currDl
                     UploadMbps   = $currUl
                     FastMbps     = if ($fastResult -and $fastResult.DownloadMbps) { [double]$fastResult.DownloadMbps } else { $null }
