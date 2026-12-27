@@ -592,33 +592,27 @@ function global:arsenik-doktor {
         Arsenik CLI profil saglik, yuklu alt sistem ve arac envanteri panosu.
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$Json
+    )
 
-    $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
-    if ((-not $global:ArsenikUiLoaded) -and (Test-Path -LiteralPath $uiPath)) { . $uiPath }
-
-    $t = $global:ArsenikTheme
-    $isAdmin = Test-KaanProfileElevated -Quiet
-    $loadedMods = if ($global:ArsenikLoadedSubsystems -and $global:ArsenikLoadedSubsystems.Count -gt 0) {
-        ($global:ArsenikLoadedSubsystems.Keys | Sort-Object) -join ', '
-    } else {
-        '(henuz yok)'
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    if (-not $Json -and -not $uiLoaded) {
+        $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
+        if (Test-Path -LiteralPath $uiPath -PathType Leaf) { . $uiPath }
     }
-    $traceCount = if ($global:ArsenikProfileTrace) { $global:ArsenikProfileTrace.Count } else { 0 }
-    $traceErrCount = if ($global:ArsenikProfileTrace) {
-        @($global:ArsenikProfileTrace | Where-Object { $_ -match '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b' }).Count
+
+    $isAdmin = Test-KaanProfileElevated -Quiet
+    $loadedDict = if (Test-Path -LiteralPath 'Variable:global:ArsenikLoadedSubsystems') { $global:ArsenikLoadedSubsystems } else { $null }
+    $loadedKeys = @(if ($loadedDict -and $loadedDict.Count -gt 0) { $loadedDict.Keys | Sort-Object })
+    $loadedMods = if ($loadedKeys.Count -gt 0) { $loadedKeys -join ', ' } else { '(henuz yok)' }
+
+    $traceList = @(if (Test-Path -LiteralPath 'Variable:global:ArsenikProfileTrace') { $global:ArsenikProfileTrace })
+    $traceCount = $traceList.Count
+    $traceErrCount = if ($traceCount -gt 0) {
+        @($traceList | Where-Object { $_ -match '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b' }).Count
     } else { 0 }
     $cp = [Console]::OutputEncoding.CodePage
-
-    Write-ArsenikBanner -Title 'ARSENIK DOKTOR | Profil Saglik & Arac Envanteri' -Subtitle ("PowerShell {0} ({1}) | PID: {2}" -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition, $PID) -Accent 'Cyan'
-
-    Write-ArsenikSection -Title 'OTURUM & PROFIL' -Accent 'Blue'
-    Write-ArsenikKV -Key 'Yetki'            -Value $(if ($isAdmin) { 'Yonetici [ADMIN]' } else { 'Standart Kullanici' }) -ValueColor $(if ($isAdmin) { 'Green' } else { 'Amber' })
-    Write-ArsenikKV -Key 'Konsol Kodlama'   -Value ("CodePage {0} ({1})" -f $cp, [Console]::OutputEncoding.EncodingName) -ValueColor $(if ($cp -eq 65001) { 'Green' } else { 'Amber' })
-    Write-ArsenikKV -Key 'Yuklu AltSistem'  -Value $loadedMods -ValueColor 'Cyan'
-    $traceSummary = if ($traceErrCount -eq 0) { "0 hata ({0} bilgi)" -f $traceCount } else { "{0} hata / {1} kayit (incele: kaantrace)" -f $traceErrCount, $traceCount }
-    Write-ArsenikKV -Key 'Trace Gunlugu'    -Value $traceSummary -ValueColor $(if ($traceErrCount -eq 0) { 'Green' } else { 'Amber' })
-    Write-ArsenikSectionEnd
 
     $tools = @(
         @{ Name = 'pwsh';       Cmd = 'pwsh.exe';           Args = @('--version') },
@@ -647,21 +641,68 @@ function global:arsenik-doktor {
         @{ Name = 'ffmpeg';     Cmd = 'ffmpeg.exe';         Args = @('-version') }
     )
 
-    Write-ArsenikSection -Title 'CLI ARAC ENVANTERI' -Accent 'Purple'
+    $toolRows = [System.Collections.Generic.List[object]]::new()
     foreach ($tool in $tools) {
         $found = Get-Command -Name $tool.Cmd -ErrorAction Ignore | Select-Object -First 1
         if ($found) {
             $ver = ''
             try {
+                $PSNativeCommandUseErrorActionPreference = $false
                 $raw = (& $found.Source @($tool.Args) 2>$null | Select-Object -First 1)
                 if ($raw) { $ver = ([string]$raw).Trim() }
             } catch { $null = $_ }
+            $toolRows.Add([ordered]@{
+                Name      = $tool.Name
+                Installed = $true
+                Path      = [string]$found.Source
+                Version   = $ver
+            })
+        } else {
+            $toolRows.Add([ordered]@{
+                Name      = $tool.Name
+                Installed = $false
+                Path      = $null
+                Version   = $null
+            })
+        }
+    }
+
+    if ($Json) {
+        return ([ordered]@{
+            PSVersion        = [string]$PSVersionTable.PSVersion
+            PSEdition        = [string]$PSVersionTable.PSEdition
+            Pid              = $PID
+            IsAdmin          = [bool]$isAdmin
+            CodePage         = $cp
+            EncodingName     = [Console]::OutputEncoding.EncodingName
+            LoadedSubsystems = @($loadedKeys)
+            TraceCount       = $traceCount
+            TraceErrorCount  = $traceErrCount
+            Tools            = @($toolRows.ToArray())
+        } | ConvertTo-Json -Depth 4)
+    }
+
+    $t = $global:ArsenikTheme
+
+    Write-ArsenikBanner -Title 'ARSENIK DOKTOR | Profil Saglik & Arac Envanteri' -Subtitle ("PowerShell {0} ({1}) | PID: {2}" -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition, $PID) -Accent 'Cyan'
+
+    Write-ArsenikSection -Title 'OTURUM & PROFIL' -Accent 'Blue'
+    Write-ArsenikKV -Key 'Yetki'            -Value $(if ($isAdmin) { 'Yonetici [ADMIN]' } else { 'Standart Kullanici' }) -ValueColor $(if ($isAdmin) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Konsol Kodlama'   -Value ("CodePage {0} ({1})" -f $cp, [Console]::OutputEncoding.EncodingName) -ValueColor $(if ($cp -eq 65001) { 'Green' } else { 'Amber' })
+    Write-ArsenikKV -Key 'Yuklu AltSistem'  -Value $loadedMods -ValueColor 'Cyan'
+    $traceSummary = if ($traceErrCount -eq 0) { "0 hata ({0} bilgi)" -f $traceCount } else { "{0} hata / {1} kayit (incele: kaantrace)" -f $traceErrCount, $traceCount }
+    Write-ArsenikKV -Key 'Trace Gunlugu'    -Value $traceSummary -ValueColor $(if ($traceErrCount -eq 0) { 'Green' } else { 'Amber' })
+    Write-ArsenikSectionEnd
+
+    Write-ArsenikSection -Title 'CLI ARAC ENVANTERI' -Accent 'Purple'
+    foreach ($tr in $toolRows) {
+        if ($tr.Installed) {
             $badge = Format-ArsenikBadge -Text 'OK' -Level 'OK'
-            $verShort = Format-ArsenikTruncate -Text $ver -MaxLength 44
-            Write-Host ("  {0} {1,-12}{2} {3}{4}{2}" -f $badge, $tool.Name, $t.Reset, $t.Text, $verShort)
+            $verShort = Format-ArsenikTruncate -Text ([string]$tr.Version) -MaxLength 44
+            Write-Host ("  {0} {1,-12}{2} {3}{4}{2}" -f $badge, $tr.Name, $t.Reset, $t.Text, $verShort)
         } else {
             $badge = Format-ArsenikBadge -Text 'YOK' -Level 'Skip'
-            Write-Host ("  {0} {1,-12}{2} {3}PATH icinde bulunamadi{2}" -f $badge, $tool.Name, $t.Reset, $t.Muted)
+            Write-Host ("  {0} {1,-12}{2} {3}PATH icinde bulunamadi{2}" -f $badge, $tr.Name, $t.Reset, $t.Muted)
         }
     }
     Write-ArsenikSectionEnd

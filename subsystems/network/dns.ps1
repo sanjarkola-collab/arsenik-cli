@@ -663,9 +663,12 @@ function global:nextdns-durum {
         [int]$TimeoutSec = 6
     )
 
-    if (-not $Json -and -not $global:ArsenikUiLoaded) {
-        $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
-        if (Test-Path -LiteralPath $uiPath) { . $uiPath }
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    if (-not $Json -and -not $uiLoaded) {
+        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+        foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
+        }
     }
 
     $ndInfo = $null
@@ -697,6 +700,7 @@ function global:nextdns-durum {
     $cliStatus = 'Kurulu degil'
     if ($cliCmd) {
         try {
+            $PSNativeCommandUseErrorActionPreference = $false
             $rawCli = (& $cliCmd.Source status 2>&1 | Out-String).Trim()
             $cliStatus = if ($rawCli) { $rawCli } else { 'kurulu' }
         } catch { $cliStatus = 'durum okunamadi' }

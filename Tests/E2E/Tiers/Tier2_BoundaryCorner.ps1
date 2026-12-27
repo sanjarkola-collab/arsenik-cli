@@ -649,4 +649,81 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'HEALTH_STRICT_OK:True'
     }
+
+    It 'T2.31: temizle protects folders with fresh child files and honors -DryRun/-Json; durum/uptime/arsenik-doktor/dpi/nextdns-durum -Json and dpi-durdur -DryRun work under StrictMode' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            # Pre-warm ConvertTo-Json and ConvertFrom-Json before redirecting SystemRoot so PS 5.1 System.Web config/assemblies initialize normally
+            $null = @{ prewarm = $true } | ConvertTo-Json -Compress | ConvertFrom-Json
+
+            # Isolated temp sandbox for temizle
+            $sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_t231_' + [guid]::NewGuid().ToString('N'))
+            $activeDir = Join-Path $sandbox 'old_dir_active_child'
+            $freshChild = Join-Path $activeDir 'live.sock'
+            $staleFile = Join-Path $sandbox 'stale.tmp'
+            $origTemp = $env:TEMP
+            $origRoot = $env:SystemRoot
+            $origLocal = $env:LOCALAPPDATA
+            try {
+                New-Item -ItemType Directory -Path $activeDir -Force | Out-Null
+                [System.IO.File]::WriteAllText($freshChild, 'active')
+                [System.IO.File]::WriteAllText($staleFile, 'olddata12345')
+                $oldTime = (Get-Date).AddHours(-48)
+                $freshTime = (Get-Date).AddMinutes(-1)
+                [System.IO.File]::SetCreationTime($staleFile, $oldTime)
+                [System.IO.File]::SetLastWriteTime($staleFile, $oldTime)
+                [System.IO.File]::SetCreationTime($freshChild, $freshTime)
+                [System.IO.File]::SetLastWriteTime($freshChild, $freshTime)
+                [System.IO.Directory]::SetCreationTime($activeDir, $oldTime)
+                [System.IO.Directory]::SetLastWriteTime($activeDir, $oldTime)
+
+                $env:TEMP = $sandbox
+                $env:SystemRoot = Join-Path $sandbox 'no_sysroot'
+                $env:LOCALAPPDATA = Join-Path $sandbox 'no_local'
+
+                $dryObj = temizle -DryRun -Json -MinAgeHours 24 | ConvertFrom-Json
+                $dryOk = ($dryObj.DryRun -eq $true -and $dryObj.DeletedCount -eq 1 -and $dryObj.ProtectedCount -eq 1 -and (Test-Path -LiteralPath $staleFile) -and (Test-Path -LiteralPath $freshChild) -and $dryObj.DnsFlushed -eq $false)
+
+                $realObj = temizle -Json -MinAgeHours 24 | ConvertFrom-Json
+                $realOk = ($realObj.DryRun -eq $false -and $realObj.DeletedCount -eq 1 -and $realObj.ProtectedCount -eq 1 -and -not (Test-Path -LiteralPath $staleFile) -and (Test-Path -LiteralPath $freshChild))
+                Write-Output ('TEMIZLE_OK:' + ($dryOk -and $realOk))
+            } finally {
+                $env:TEMP = $origTemp
+                $env:SystemRoot = $origRoot
+                $env:LOCALAPPDATA = $origLocal
+                if (Test-Path -LiteralPath $sandbox) { Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+
+            # JSON contracts under StrictMode
+            $dJson = durum -Json | ConvertFrom-Json
+            $uJson = uptime -Json | ConvertFrom-Json
+            $drJson = arsenik-doktor -Json | ConvertFrom-Json
+            $dpiJson = dpi durum -Json | ConvertFrom-Json
+
+            function global:Invoke-RestMethod {
+                param($Uri, $Headers, $TimeoutSec)
+                $null = $Uri, $Headers, $TimeoutSec
+                throw 'offline test'
+            }
+            $ndJson = nextdns-durum -Json -TimeoutSec 1 | ConvertFrom-Json
+            Write-Output ('JSON_ALL_OK:' + (-not [string]::IsNullOrWhiteSpace($dJson.Build) -and $null -ne $uJson.ShellStartTime -and $drJson.Tools.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($dpiJson.ServiceStatus) -and $ndJson.Status -eq 'unreachable'))
+
+            # dpi-durdur -DryRun must pass -DryRun:$true to Remove-KaanGoodbyeDpi
+            $script:capturedDryRun = $null
+            function global:Test-KaanProfileElevated { param($Command, $Arguments, [switch]$Quiet) $null = $Command, $Arguments, $Quiet; return $true }
+            function global:Import-KaanProfileFunction { param($Name) $null = $Name; return $true }
+            function global:Remove-KaanGoodbyeDpi { param([switch]$DryRun) $script:capturedDryRun = [bool]$DryRun }
+            dpi-durdur -DryRun
+            Write-Output ('DPI_DRYRUN_OK:' + ($script:capturedDryRun -eq $true))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'TEMIZLE_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'JSON_ALL_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'DPI_DRYRUN_OK:True'
+    }
 }

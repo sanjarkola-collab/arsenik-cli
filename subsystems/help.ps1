@@ -45,12 +45,12 @@ function global:yardim {
         & $addRow 'guncelle-full'    'Onaysiz tam guncelleme (Winget+CLI+Surucu+Git)' $t.Amber
         & $addRow 'cliguncelle'      'CLI araclarini gunceller (npm, pip, uv, gh, bun)' $t.Amber
         & $addRow 'donanim-guncelle' 'Donanim ve PnP surucu tarama/onarim (-Install)' $t.Amber
-        & $addRow 'temizle'          'Temp, onbellek ve cop kutusunu temizler' $t.Amber
+        & $addRow 'temizle'          'Temp/onbellek temizler (-DryRun|-Json|-GeriDonusum)' $t.Amber
         & $addRow 'sistem-saglik'    'Disk, TPM, VT-x, Win11 uyumluluk (-Deep|-Json)' $t.Amber
-        & $addRow 'durum'            'CPU, GPU, RAM, disk ve IPv4 ozeti' $t.Amber
+        & $addRow 'durum'            'CPU, GPU, RAM, disk ve IPv4 ozeti (-Json)' $t.Amber
         & $addRow 'otokapat <sure>'  'Zaman ayarli kapatma (iptal: iptalkapat)' $t.Amber
         & $addRow 'admin / yukselt'  'Yonetici (Admin) terminal/komut baslatir' $t.Amber
-        & $addRow 'uptime'           'Sistem, oturum ve terminal acik kalma suresi' $t.Amber
+        & $addRow 'uptime'           'Sistem, oturum ve terminal suresi (-Json)' $t.Amber
     }
 
     if ($showAg) {
@@ -59,7 +59,7 @@ function global:yardim {
         & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (yedek: librespeed)' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan
         & $addRow 'pingzero'         'Oyun sunuculari canli ping, P95 ve jitter olcumu' $t.Cyan
-        & $addRow 'dpi [ac|kapat]'   'Sansur engeli yonetimi (dpi-durum -Json | sansur-tara)' $t.Cyan
+        & $addRow 'dpi [ac|kapat]'   'Sansur kalkanini yonetir (-DryRun|-Json|tara)' $t.Cyan
         & $addRow 'dnsleak / myip'   'DNS sizinti (-Json) | tam IPv4/IPv6, gecit, DoH (-Json)' $t.Cyan
         & $addRow 'nextdns-durum'    'Canli NextDNS DoH/DoT, CLI ve kasa (-Json)' $t.Cyan
         & $addRow 'flushdns'         'DNS cozucu onbellegini temizler' $t.Cyan
@@ -68,7 +68,7 @@ function global:yardim {
 
     if ($showArac) {
         [void]$sb.AppendLine("`n  $($t.Purple)$($t.Bold)ARACLAR$($t.Reset)")
-        & $addRow 'arsenik-doktor'   'Profil sagligi ve CLI arac envanteri' $t.Purple
+        & $addRow 'arsenik-doktor'   'Profil sagligi ve CLI envanteri (-Json)' $t.Purple
         & $addRow 'arsenik-eklenti'  'Yerel eklentileri yonetir (local/*.ps1)' $t.Purple
         & $addRow 'll / la / tree'   'Modern eza dosya listesi ve agac gorunumu' $t.Purple
         & $addRow 'view / mkcd / fz' 'bat goruntule | klasor ac+gir | fzf hizli atla' $t.Purple

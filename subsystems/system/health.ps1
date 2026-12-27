@@ -497,11 +497,28 @@ function global:temizle {
         [int]$MinAgeHours = 24,
         [switch]$IncludePrefetch,
         [Alias('IncludeRecycleBin')]
-        [switch]$GeriDonusum
+        [switch]$GeriDonusum,
+        [Alias('WhatIfPreview')]
+        [switch]$DryRun,
+        [switch]$Json
     )
 
-    Write-Host ""
-    Write-Host "  * Sistem gecici dosyalari ve onbellekler temizleniyor..." -ForegroundColor Cyan
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    if (-not $Json -and -not $uiLoaded) {
+        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+        foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
+        }
+    }
+
+    if (-not $Json) {
+        Write-Host ""
+        if ($DryRun) {
+            Write-Host "  * [DryRun] Sistem gecici dosyalari ve onbellekler taraniyor (silme yapilmayacak)..." -ForegroundColor Cyan
+        } else {
+            Write-Host "  * Sistem gecici dosyalari ve onbellekler temizleniyor..." -ForegroundColor Cyan
+        }
+    }
 
     # Guvenilir arac kok dizinleri - SABIT KULLANICI ADI YOK, hepsi ortam
     # degiskenlerinden turetilir.
@@ -521,6 +538,9 @@ function global:temizle {
 
     $esik = (Get-Date).AddHours(-[Math]::Abs($MinAgeHours))
     $silinen = 0; $korunan = 0; [long]$freedBytes = 0
+    $dnsFlushed = $false
+    $recycleEmptied = $false
+    $prefetchCleaned = $false
 
     foreach ($kok in @($env:TEMP, "$env:SystemRoot\Temp", (Join-Path $env:LOCALAPPDATA 'CrashDumps'))) {
         if (-not $kok -or -not (Test-Path -LiteralPath $kok)) { continue }
@@ -532,12 +552,25 @@ function global:temizle {
             [long]$itemBytes = 0
             try {
                 if ($item.PSIsContainer) {
-                    $sum = (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
-                    if ($sum) { $itemBytes = [long]$sum }
+                    $childFiles = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)
+                    $hasFreshChild = $false
+                    foreach ($cf in $childFiles) {
+                        if ($cf.LastWriteTime -gt $esik -or $cf.CreationTime -gt $esik) {
+                            $hasFreshChild = $true
+                            break
+                        }
+                        $itemBytes += [long]$cf.Length
+                    }
+                    if ($hasFreshChild) {
+                        $korunan++
+                        continue
+                    }
                 } else {
                     $itemBytes = [long]$item.Length
                 }
-                Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                if (-not $DryRun) {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop
+                }
                 $silinen++
                 $freedBytes += $itemBytes
             } catch {
@@ -546,31 +579,60 @@ function global:temizle {
         }
     }
 
-    if ($IncludePrefetch -and (Test-Path -LiteralPath "$env:SystemRoot\Prefetch")) {
+    if ($IncludePrefetch -and -not $DryRun -and (Test-Path -LiteralPath "$env:SystemRoot\Prefetch")) {
         Get-ChildItem -LiteralPath "$env:SystemRoot\Prefetch" -Force -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
-        Write-Host "  [!] Prefetch temizlendi - ilk acilislar bir sureligine YAVASLAYACAK." -ForegroundColor DarkYellow
+        $prefetchCleaned = $true
+        if (-not $Json) {
+            Write-Host "  [!] Prefetch temizlendi - ilk acilislar bir sureligine YAVASLAYACAK." -ForegroundColor DarkYellow
+        }
     }
 
-    Write-ArsenikSection -Title 'TEMIZLIK OZETI' -Accent 'Green'
-    Write-ArsenikKV -Key 'Silinen Oge'    -Value ("$silinen oge ({0} kazanildi)" -f (Format-KaanProfileSize $freedBytes)) -ValueColor 'Green'
-    Write-ArsenikKV -Key 'Korunan Oge'    -Value ("$korunan oge (son $([Math]::Abs($MinAgeHours))s veya arac dizini)") -ValueColor 'Muted'
-    try {
-        Clear-DnsClientCache -ErrorAction Stop
-        Write-ArsenikKV -Key 'DNS Onbellek' -Value 'Temizlendi' -ValueColor 'Green'
-    } catch {
-        Write-ArsenikKV -Key 'DNS Onbellek' -Value ("Temizlenemedi: $($_.Exception.Message)") -ValueColor 'Muted'
+    $dnsStatusText = 'Atlandi (-DryRun)'
+    if (-not $DryRun) {
+        try {
+            Clear-DnsClientCache -ErrorAction Stop
+            $dnsFlushed = $true
+            $dnsStatusText = 'Temizlendi'
+        } catch {
+            $dnsStatusText = "Temizlenemedi: $($_.Exception.Message)"
+        }
     }
-    if ($GeriDonusum) {
+
+    $recycleStatusText = if ($GeriDonusum) { 'Atlandi (-DryRun)' } else { 'Dokunulmadi (temizle -GeriDonusum)' }
+    if ($GeriDonusum -and -not $DryRun) {
         try {
             Clear-RecycleBin -Force -ErrorAction Stop
-            Write-ArsenikKV -Key 'Cop Kutusu' -Value 'Bosaltildi' -ValueColor 'Green'
+            $recycleEmptied = $true
+            $recycleStatusText = 'Bosaltildi'
         } catch {
-            Write-ArsenikKV -Key 'Cop Kutusu' -Value ("Bosaltilamadi: $($_.Exception.Message)") -ValueColor 'Muted'
+            $recycleStatusText = "Bosaltilamadi: $($_.Exception.Message)"
         }
-    } else {
-        Write-ArsenikKV -Key 'Cop Kutusu' -Value 'Dokunulmadi (temizle -GeriDonusum)' -ValueColor 'Muted'
     }
+
+    $freedDisplay = Format-KaanProfileSize $freedBytes
+    if ($Json) {
+        return ([ordered]@{
+            DryRun            = [bool]$DryRun
+            MinAgeHours       = [Math]::Abs($MinAgeHours)
+            DeletedCount      = $silinen
+            ProtectedCount    = $korunan
+            FreedBytes        = $freedBytes
+            FreedDisplay      = $freedDisplay
+            DnsFlushed        = [bool]$dnsFlushed
+            RecycleBinEmptied = [bool]$recycleEmptied
+            PrefetchCleaned   = [bool]$prefetchCleaned
+        } | ConvertTo-Json -Depth 3)
+    }
+
+    $sectionTitle = if ($DryRun) { 'TEMIZLIK OZETI [DryRun]' } else { 'TEMIZLIK OZETI' }
+    $countLabel = if ($DryRun) { 'Silinecek Oge' } else { 'Silinen Oge' }
+    $gainLabel = if ($DryRun) { 'kazanilacak' } else { 'kazanildi' }
+    Write-ArsenikSection -Title $sectionTitle -Accent 'Green'
+    Write-ArsenikKV -Key $countLabel     -Value ("$silinen oge ($freedDisplay $gainLabel)") -ValueColor 'Green'
+    Write-ArsenikKV -Key 'Korunan Oge'   -Value ("$korunan oge (son $([Math]::Abs($MinAgeHours))s, aktif alt dosya veya arac dizini)") -ValueColor 'Muted'
+    Write-ArsenikKV -Key 'DNS Onbellek'  -Value $dnsStatusText -ValueColor $(if ($dnsFlushed) { 'Green' } else { 'Muted' })
+    Write-ArsenikKV -Key 'Cop Kutusu'    -Value $recycleStatusText -ValueColor $(if ($recycleEmptied) { 'Green' } else { 'Muted' })
     Write-ArsenikSectionEnd
     Write-Host ''
 }
@@ -582,7 +644,17 @@ function global:durum {
         Canli donanim, CPU, GPU, RAM %, disk, IPv4 ve uptime Arsenik Night HUD tablosu.
     #>
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$Json
+    )
+
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    if (-not $Json -and -not $uiLoaded) {
+        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+        foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
+        }
+    }
 
     $os  = Get-CimInstance Win32_OperatingSystem -Property Caption, BuildNumber, TotalVisibleMemorySize, FreePhysicalMemory, LastBootUpTime -ErrorAction SilentlyContinue
     $cpu = Get-CimInstance Win32_Processor -Property Name, LoadPercentage -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -607,14 +679,53 @@ function global:durum {
         if ($null -ne $ipObj -and $null -ne $ipObj.PSObject.Properties['IPAddress']) { $localIp = [string]$ipObj.IPAddress }
     } catch { $null = $_ }
 
+    $cpuLoad = 0.0
+    $cpuName = ''
+    if ($null -ne $cpu) {
+        $cpuLoadRaw = if ($null -ne $cpu.PSObject.Properties['LoadPercentage']) { $cpu.LoadPercentage } else { $null }
+        $cpuLoad = if ($null -ne $cpuLoadRaw) { [double]$cpuLoadRaw } else { 0.0 }
+        $cpuName = if ($null -ne $cpu.PSObject.Properties['Name']) { ([string]$cpu.Name) -replace '\s+', ' ' } else { 'Bilinmiyor' }
+    }
+
+    $diskRows = [System.Collections.Generic.List[object]]::new()
+    foreach ($disk in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -Property DeviceID, Size, FreeSpace -ErrorAction SilentlyContinue)) {
+        if ($null -eq $disk -or $null -eq $disk.PSObject.Properties['Size'] -or -not $disk.Size -or [double]$disk.Size -le 0) { continue }
+        $t = [math]::Round([double]$disk.Size / 1GB, 1)
+        $freeRaw = if ($null -ne $disk.PSObject.Properties['FreeSpace'] -and $null -ne $disk.FreeSpace) { [double]$disk.FreeSpace } else { 0.0 }
+        $f = [math]::Round($freeRaw / 1GB, 1)
+        $u = [math]::Round([math]::Max(0.0, $t - $f), 1)
+        $pct = if ($t -gt 0) { [math]::Round(($u / $t) * 100) } else { 0 }
+        $diskRows.Add([ordered]@{
+            DeviceID    = [string]$disk.DeviceID
+            UsedGB      = $u
+            TotalGB     = $t
+            FreeGB      = $f
+            UsedPercent = $pct
+        })
+    }
+
+    if ($Json) {
+        return ([ordered]@{
+            OS             = $osCaption
+            Build          = $osBuild
+            UptimeSeconds  = [int][math]::Max(0, [math]::Floor($up.TotalSeconds))
+            CpuName        = if ($cpuName) { $cpuName } else { $null }
+            CpuLoadPercent = $cpuLoad
+            Gpu            = if (-not [string]::IsNullOrWhiteSpace($gpuDisplay)) { $gpuDisplay } else { $null }
+            LocalIPv4      = $localIp
+            RamUsedGB      = $usedRam
+            RamTotalGB     = $totRam
+            RamFreeGB      = $freeRam
+            RamPercent     = $ramPct
+            Disks          = @($diskRows.ToArray())
+        } | ConvertTo-Json -Depth 4)
+    }
+
     Write-ArsenikBanner -Title 'SISTEM DURUMU | Donanim, Kaynak & Ag HUD' -Subtitle ("{0} (Build {1})" -f $osCaption, $osBuild) -Accent 'Cyan'
 
     Write-ArsenikSection -Title 'GENEL & ISLEMCI' -Accent 'Blue'
     Write-ArsenikKV -Key 'Calisma Suresi' -Value ("{0} gun, {1} saat, {2} dk" -f $up.Days, $up.Hours, $up.Minutes) -ValueColor 'White'
     if ($null -ne $cpu) {
-        $cpuLoadRaw = if ($null -ne $cpu.PSObject.Properties['LoadPercentage']) { $cpu.LoadPercentage } else { $null }
-        $cpuLoad = if ($null -ne $cpuLoadRaw) { [double]$cpuLoadRaw } else { 0.0 }
-        $cpuName = if ($null -ne $cpu.PSObject.Properties['Name']) { ([string]$cpu.Name) -replace '\s+', ' ' } else { 'Bilinmiyor' }
         $cpuBar  = Format-ArsenikBar -Percent $cpuLoad -Width 14 -ShowPercent
         Write-ArsenikKV -Key 'Islemci (CPU)' -Value (Format-ArsenikTruncate -Text $cpuName -MaxLength 48) -ValueColor 'Cyan'
         Write-ArsenikKV -Key 'CPU Yuku'      -Value $cpuBar -ValueColor 'Text'
@@ -629,15 +740,9 @@ function global:durum {
     $ramBar = Format-ArsenikBar -Percent $ramPct -Width 12 -ShowPercent
     Write-ArsenikKV -Key 'Bellek (RAM)' -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $ramBar, $usedRam, $totRam, $freeRam) -ValueColor 'Text'
 
-    foreach ($disk in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -Property DeviceID, Size, FreeSpace -ErrorAction SilentlyContinue)) {
-        if ($null -eq $disk -or $null -eq $disk.PSObject.Properties['Size'] -or -not $disk.Size -or [double]$disk.Size -le 0) { continue }
-        $t = [math]::Round([double]$disk.Size / 1GB, 1)
-        $freeRaw = if ($null -ne $disk.PSObject.Properties['FreeSpace'] -and $null -ne $disk.FreeSpace) { [double]$disk.FreeSpace } else { 0.0 }
-        $f = [math]::Round($freeRaw / 1GB, 1)
-        $u = [math]::Round([math]::Max(0.0, $t - $f), 1)
-        $pct = if ($t -gt 0) { [math]::Round(($u / $t) * 100) } else { 0 }
-        $dBar = Format-ArsenikBar -Percent $pct -Width 12 -ShowPercent
-        Write-ArsenikKV -Key ("Surucu [{0}]" -f $disk.DeviceID) -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $dBar, $u, $t, $f) -ValueColor 'Text'
+    foreach ($dr in $diskRows) {
+        $dBar = Format-ArsenikBar -Percent $dr.UsedPercent -Width 12 -ShowPercent
+        Write-ArsenikKV -Key ("Surucu [{0}]" -f $dr.DeviceID) -Value ("{0} ({1}/{2} GB, {3} GB bos)" -f $dBar, $dr.UsedGB, $dr.TotalGB, $dr.FreeGB) -ValueColor 'Text'
     }
     Write-ArsenikSectionEnd
     Write-Host ''
@@ -657,7 +762,10 @@ function global:uptime {
         bir hata verirdi.
     #>
     [CmdletBinding()]
-    param([Alias('p')][switch]$Pretty)
+    param(
+        [Alias('p')][switch]$Pretty,
+        [switch]$Json
+    )
     $null = $Pretty
     $now = Get-Date
     $formatSpan = {
@@ -682,6 +790,26 @@ function global:uptime {
             Where-Object { $null -ne $shellProcess -and $_.SessionId -eq $shellProcess.SessionId -and $null -ne $_.PSObject.Properties['StartTime'] -and $_.StartTime } |
             Sort-Object StartTime | Select-Object -First 1 -ExpandProperty StartTime
     } catch { Write-KaanProfileTrace -Scope 'uptime' -Message "Oturum baslangici okunamadi: $($_.Exception.Message)" }
+
+    if ($Json) {
+        $inv = [System.Globalization.CultureInfo]::InvariantCulture
+        return ([ordered]@{
+            BootTime             = if ($boot) { $boot.ToString('o', $inv) } else { $null }
+            SystemUptimeSeconds  = if ($boot) { [int][math]::Max(0, [math]::Floor(($now - $boot).TotalSeconds)) } else { $null }
+            SessionLogonTime     = if ($logon) { $logon.ToString('o', $inv) } else { $null }
+            SessionUptimeSeconds = if ($logon) { [int][math]::Max(0, [math]::Floor(($now - $logon).TotalSeconds)) } else { $null }
+            ShellStartTime       = $shellStart.ToString('o', $inv)
+            ShellUptimeSeconds   = [int][math]::Max(0, [math]::Floor(($now - $shellStart).TotalSeconds))
+        } | ConvertTo-Json -Depth 3)
+    }
+
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    if (-not $uiLoaded) {
+        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+        foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
+        }
+    }
 
     Write-ArsenikSection -Title 'UPTIME' -Accent 'Cyan'
     if ($boot) {
@@ -825,9 +953,12 @@ function global:sistem-saglik {
         [switch]$Json
     )
 
-    if (-not $Json -and -not $global:ArsenikUiLoaded) {
-        $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
-        if (Test-Path -LiteralPath $uiPath) { . $uiPath }
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    if (-not $Json -and -not $uiLoaded) {
+        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+        foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
+            if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
+        }
     }
 
     $cv = $null
@@ -910,11 +1041,36 @@ function global:sistem-saglik {
 
     $deepChecks = $null
     if ($Deep) {
-        $dism = (dism /online /cleanup-image /checkhealth 2>&1 | Select-String -Pattern 'corruption|bozulma|successfully|basariyla' | Select-Object -First 1)
-        $wmi = (winmgmt /verifyrepository 2>&1 | Select-Object -First 1)
+        $PSNativeCommandUseErrorActionPreference = $false
+        $dismRaw = (dism /online /cleanup-image /checkhealth 2>&1 | Out-String)
+        $dismExit = $LASTEXITCODE
+        $dismMatch = ($dismRaw -split "\r?\n" | Where-Object { $_ -match 'corruption|bozulma|successfully|basariyla|no component store' } | Select-Object -First 1)
+        $dismText = if ($dismExit -eq 740 -or $dismRaw -match '740|elevated|yonetici|yönetici') {
+            'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
+        } elseif ($dismMatch) {
+            $dismMatch.Trim()
+        } elseif ($dismExit -eq 0) {
+            'Tamamlandi'
+        } else {
+            "Hata (kod: $dismExit)"
+        }
+
+        $wmiRaw = (winmgmt /verifyrepository 2>&1 | Out-String)
+        $wmiExit = $LASTEXITCODE
+        $wmiLine = ($wmiRaw -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        $wmiText = if ($wmiExit -eq 5 -or $wmiRaw -match 'access is denied|erisim engellendi|erişim engellendi') {
+            'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
+        } elseif ($wmiLine) {
+            $wmiLine.Trim()
+        } elseif ($wmiExit -eq 0) {
+            'Tamamlandi'
+        } else {
+            "Hata (kod: $wmiExit)"
+        }
+
         $deepChecks = [ordered]@{
-            DismCheckHealth = if ($dism) { $dism.ToString().Trim() } else { 'Tamamlandi' }
-            WmiRepository   = if ($wmi) { $wmi.ToString().Trim() } else { 'Tamamlandi' }
+            DismCheckHealth = $dismText
+            WmiRepository   = $wmiText
         }
     }
 

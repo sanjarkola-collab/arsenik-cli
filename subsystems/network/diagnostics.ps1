@@ -446,7 +446,7 @@ function global:dpi-durdur {
     param([switch]$DryRun)
     $forwarded = @(if ($DryRun) { '-DryRun' })
     if ((Test-KaanProfileElevated -Command 'dpi-durdur' -Arguments $forwarded) -and (Import-KaanProfileFunction -Name 'Remove-KaanGoodbyeDpi')) {
-        Remove-KaanGoodbyeDpi
+        Remove-KaanGoodbyeDpi -DryRun:$DryRun
     }
 }
 
@@ -462,7 +462,8 @@ function global:dpi {
         [string]$Eylem = 'durum',
         [Parameter(Position = 1)]
         [string]$Profil = 'TurkiyeGenel',
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$Json
     )
     switch ($Eylem.ToLowerInvariant()) {
         { $_ -in @('ac', 'baslat', 'on', 'start') } {
@@ -475,7 +476,7 @@ function global:dpi {
             sansur-tara
         }
         default {
-            dpi-durum
+            dpi-durum -Json:$Json
         }
     }
 }
