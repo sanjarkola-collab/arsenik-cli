@@ -592,22 +592,23 @@ function global:arsenik-doktor {
         Arsenik CLI profil saglik, yuklu alt sistem ve arac envanteri panosu.
     #>
     [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
     param(
         [switch]$Json
     )
 
-    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool](Get-Variable -Name 'ArsenikUiLoaded' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     if (-not $Json -and -not $uiLoaded) {
         $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
         if (Test-Path -LiteralPath $uiPath -PathType Leaf) { . $uiPath }
     }
 
     $isAdmin = Test-KaanProfileElevated -Quiet
-    $loadedDict = if (Test-Path -LiteralPath 'Variable:global:ArsenikLoadedSubsystems') { $global:ArsenikLoadedSubsystems } else { $null }
+    $loadedDict = if (Test-Path -LiteralPath 'Variable:global:ArsenikLoadedSubsystems') { (Get-Variable -Name 'ArsenikLoadedSubsystems' -Scope Global -ValueOnly -ErrorAction SilentlyContinue) } else { $null }
     $loadedKeys = @(if ($loadedDict -and $loadedDict.Count -gt 0) { $loadedDict.Keys | Sort-Object })
     $loadedMods = if ($loadedKeys.Count -gt 0) { $loadedKeys -join ', ' } else { '(henuz yok)' }
 
-    $traceList = @(if (Test-Path -LiteralPath 'Variable:global:ArsenikProfileTrace') { $global:ArsenikProfileTrace })
+    $traceList = @(if (Test-Path -LiteralPath 'Variable:global:ArsenikProfileTrace') { (Get-Variable -Name 'ArsenikProfileTrace' -Scope Global -ValueOnly -ErrorAction SilentlyContinue) })
     $traceCount = $traceList.Count
     $traceErrCount = if ($traceCount -gt 0) {
         @($traceList | Where-Object { $_ -match '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b' }).Count
@@ -682,7 +683,7 @@ function global:arsenik-doktor {
         } | ConvertTo-Json -Depth 4)
     }
 
-    $t = $global:ArsenikTheme
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
 
     Write-ArsenikBanner -Title 'ARSENIK DOKTOR | Profil Saglik & Arac Envanteri' -Subtitle ("PowerShell {0} ({1}) | PID: {2}" -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition, $PID) -Accent 'Cyan'
 

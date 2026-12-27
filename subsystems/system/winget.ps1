@@ -71,6 +71,7 @@ function global:Test-ArsenikUserPortablePackage {
 
 function global:Get-ArsenikWingetUpgradeList {
     [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseOutputTypeCorrectly', '', Justification = 'Return type includes dynamic/nullable/composite PowerShell values.')]
     param(
         [Parameter(Mandatory = $true)]
         [string]$WingetExe,
@@ -865,6 +866,7 @@ function global:guncelle-full {
         Onaysiz 4-katmanli tam ekosistem guncelleyici (Winget + CLI + Moduller + Suruculer + Defender/WAU + Git).
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
     param(
         [Parameter(Position = 0)][string]$Id,
         [string[]]$Exclude = @(),

@@ -657,13 +657,14 @@ function global:nextdns-durum {
         Salt-okunur NextDNS canli DoH/DoT, CLI servisi, Windows DoH ve yerel kasa durum panosu.
     #>
     [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
     param(
         [switch]$Json,
         [ValidateRange(1, 30)]
         [int]$TimeoutSec = 6
     )
 
-    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
+    $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool](Get-Variable -Name 'ArsenikUiLoaded' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     if (-not $Json -and -not $uiLoaded) {
         $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
         foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {

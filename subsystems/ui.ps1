@@ -75,9 +75,9 @@ function global:Get-ArsenikColor {
     param(
         [string]$Name = 'Text'
     )
-    if ([string]::IsNullOrWhiteSpace($Name)) { return $global:ArsenikTheme['Text'] }
-    if ($global:ArsenikTheme.ContainsKey($Name)) { return $global:ArsenikTheme[$Name] }
-    return $global:ArsenikTheme['Text']
+    if ([string]::IsNullOrWhiteSpace($Name)) { return (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)['Text'] }
+    if ((Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue).ContainsKey($Name)) { return (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)[$Name] }
+    return (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)['Text']
 }
 
 function global:Format-ArsenikTruncate {
@@ -105,8 +105,8 @@ function global:Write-ArsenikBanner {
         [ValidateRange(40, 140)]
         [int]$Width = 64
     )
-    $t = $global:ArsenikTheme
-    $g = $global:ArsenikGlyphs
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    $g = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $cAcc = Get-ArsenikColor -Name $Accent
     $maxConsoleWidth = 120
     try {
@@ -132,7 +132,7 @@ function global:Write-ArsenikSection {
         [string]$Title,
         [string]$Accent = 'Blue'
     )
-    $t = $global:ArsenikTheme
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $cAcc = Get-ArsenikColor -Name $Accent
     Write-Host ("`n  {0}{1}{2}{3}" -f $cAcc, $t.Bold, $Title, $t.Reset)
 }
@@ -155,7 +155,7 @@ function global:Write-ArsenikKV {
         [string]$ValueColor = 'Text',
         [string]$Accent = 'Cyan'
     )
-    $t = $global:ArsenikTheme
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $cVal = Get-ArsenikColor -Name $ValueColor
     $cKey = if ($PSBoundParameters.ContainsKey('Accent')) { Get-ArsenikColor -Name $Accent } else { $t.Muted }
     $fmt = "  {0}{1,-$KeyWidth}{2}  {3}{4}{2}"
@@ -171,8 +171,8 @@ function global:Format-ArsenikBar {
         [int]$Width = 18,
         [switch]$ShowPercent
     )
-    $t = $global:ArsenikTheme
-    $g = $global:ArsenikGlyphs
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    $g = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $clamped = [math]::Max(0.0, [math]::Min(100.0, $Percent))
     $filled = [int][math]::Round(($clamped / 100.0) * $Width)
     if ($filled -gt $Width) { $filled = $Width }
@@ -205,7 +205,7 @@ function global:Format-ArsenikBadge {
         [ValidateSet('OK', 'Warn', 'Err', 'Info', 'Skip', 'Sim')]
         [string]$Level = 'Info'
     )
-    $t = $global:ArsenikTheme
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $color = switch ($Level) {
         'OK'   { $t.Green }
         'Warn' { $t.Amber }
