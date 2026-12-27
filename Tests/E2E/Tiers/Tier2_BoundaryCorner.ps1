@@ -625,7 +625,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
                 return @([pscustomobject]@{ Strings = @('ns', '1.1.1.1') })
             }
             $leakJson = dnsleak -Json -TimeoutSec 1 | ConvertFrom-Json
-            Write-Output ('DNSLEAK_JSON_OK:' + ($leakJson.Verdict -eq 'NO_ISP_LEAK' -and $leakJson.TotalRecursors -eq 2 -and $leakJson.NextDns.Active -eq $true))
+            Write-Output ('DNSLEAK_JSON_OK:' + ($leakJson.Verdict -eq 'NO_ISP_LEAK' -and $leakJson.TotalRecursors -eq 2 -and $leakJson.NextDns.Active -eq $true -and $leakJson.NextDns.Server -eq 'ist-1'))
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'MYIP_JSON_OK:True'

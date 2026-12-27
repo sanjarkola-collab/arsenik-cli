@@ -393,27 +393,26 @@ function global:dnsleak {
         Write-Host "`n  * NextDNS DoH / Sifreli DNS durumu teshis ediliyor..." -ForegroundColor DarkGray
     }
     $nextDnsInfo = $null
-    if (Get-Command 'curl.exe' -ErrorAction SilentlyContinue) {
+    try {
+        $nextDnsInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io' -TimeoutSec $TimeoutSec -Headers @{ 'Accept' = 'application/json' } -ErrorAction Stop
+    } catch { $nextDnsInfo = $null }
+    if ($null -eq $nextDnsInfo -or $null -eq (& $getProp $nextDnsInfo 'status' $null)) {
+        try {
+            $resp = Invoke-WebRequest -Uri 'https://test.nextdns.io' -UseBasicParsing -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
+            try { $html = if ($resp) { [string]$resp.Content } else { '' } } finally { if ($resp -is [IDisposable]) { $resp.Dispose() } }
+            $xhrMatch = [regex]::Match($html, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+            if ($xhrMatch.Success) {
+                $nextDnsInfo = Invoke-RestMethod -Uri $xhrMatch.Groups[0].Value -Headers @{ 'Accept' = 'application/json' } -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
+            }
+        } catch { $nextDnsInfo = $null }
+    }
+    if (($null -eq $nextDnsInfo -or $null -eq (& $getProp $nextDnsInfo 'status' $null)) -and (Get-Command 'curl.exe' -ErrorAction SilentlyContinue)) {
         try {
             $curlRaw = & curl.exe -sL -m $TimeoutSec -H 'Accept: application/json' 'https://test.nextdns.io' 2>$null
             if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($curlRaw | Out-String))) {
                 $nextDnsInfo = ($curlRaw | Out-String) | ConvertFrom-Json -ErrorAction Stop
             }
         } catch { $nextDnsInfo = $null }
-    }
-    if (-not $nextDnsInfo) {
-        try {
-            $nextDnsInfo = Invoke-RestMethod -Uri 'https://test.nextdns.io' -TimeoutSec $TimeoutSec -Headers @{ 'Accept' = 'application/json' } -ErrorAction Stop
-        } catch {
-            try {
-                $resp = Invoke-WebRequest -Uri 'https://test.nextdns.io' -UseBasicParsing -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
-                try { $html = if ($resp) { [string]$resp.Content } else { '' } } finally { if ($resp -is [IDisposable]) { $resp.Dispose() } }
-                $xhrMatch = [regex]::Match($html, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
-                if ($xhrMatch.Success) {
-                    $nextDnsInfo = Invoke-RestMethod -Uri $xhrMatch.Groups[0].Value -Headers @{ 'Accept' = 'application/json' } -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
-                }
-            } catch { $null = $_ }
-        }
     }
 
     $ndStatus   = [string](& $getProp $nextDnsInfo 'status' '')

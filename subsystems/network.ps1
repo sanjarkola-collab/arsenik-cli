@@ -8,7 +8,7 @@ if (-not (Test-Path 'Function:\Get-KaanProfileRoot')) {
     $corePath = Join-Path $PSScriptRoot 'core.ps1'
     if (Test-Path -LiteralPath $corePath) { . $corePath }
 }
-if (-not $global:ArsenikUiLoaded) {
+if (-not (Test-Path -LiteralPath 'Variable:\global:ArsenikUiLoaded') -or -not $global:ArsenikUiLoaded) {
     $uiPath = Join-Path $PSScriptRoot 'ui.ps1'
     if (Test-Path -LiteralPath $uiPath) { . $uiPath }
 }
