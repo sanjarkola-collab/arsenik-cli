@@ -62,35 +62,27 @@ jobs:
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
           Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
           Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force
-          $targets = @(
-            'Microsoft.PowerShell_profile.ps1',
-            'profile.ps1',
-            'Install-ArsenikProfile.ps1',
-            'ps7\Microsoft.PowerShell_profile.ps1',
-            'ps7\profile.ps1'
-          ) + @(Get-ChildItem -Path 'subsystems', 'Tests' -Filter '*.ps1' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
           $highRules = @(
             'PSAvoidUsingEmptyCatchBlock',
             'PSAvoidUsingInvokeExpression',
             'PSAvoidUsingPlainTextForPassword',
             'PSAvoidUsingConvertToSecureStringWithPlainText'
           )
-          $allFindings = @()
-          foreach ($t in $targets) {
-            if (-not (Test-Path -LiteralPath $t -PathType Leaf)) { continue }
-            $allFindings += @(Invoke-ScriptAnalyzer -Path $t -Severity Error, Warning)
+          $allFindings = @(Invoke-ScriptAnalyzer -Path . -Settings ./lint/PSScriptAnalyser.ps1 -Recurse)
+          if ($allFindings.Count -gt 0) {
+            $allFindings | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize | Out-String -Width 4096 | Write-Host
           }
           $blocking = @($allFindings | Where-Object { [string]$_.Severity -in @('Error', 'ParseError') -or $_.RuleName -in $highRules })
           if ($blocking.Count -gt 0) {
-            $blocking | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize | Out-String -Width 4096 | Write-Host
             Write-Host "::error::PSScriptAnalyzer gate failed with $($blocking.Count) blocking finding(s)."
             exit 1
           }
-          $warningCeiling = 566
+          $warningCeiling = 0
           $warningCount = @($allFindings | Where-Object { [string]$_.Severity -eq 'Warning' }).Count
-          Write-Host "PSScriptAnalyzer summary: Error=0 HighSignal=0 Warnings=$warningCount (ceiling=$warningCeiling)"
-          if ($warningCount -gt $warningCeiling) {
-            Write-Host "::error::PSScriptAnalyzer warning count ($warningCount) exceeded ratchet ceiling ($warningCeiling)."
+          $infoCount = @($allFindings | Where-Object { [string]$_.Severity -eq 'Information' }).Count
+          Write-Host "PSScriptAnalyzer summary: Error=0 HighSignal=0 Warnings=$warningCount (ceiling=$warningCeiling) Info=$infoCount Total=$($allFindings.Count)"
+          if ($warningCount -gt $warningCeiling -or $allFindings.Count -gt 0) {
+            Write-Host "::error::PSScriptAnalyzer reported $($allFindings.Count) diagnostic(s) (Warnings=$warningCount, Info=$infoCount, ceiling=$warningCeiling)."
             exit 1
           }
 

@@ -4,6 +4,9 @@
 
 #  speedtest, hiz-capraz, fast, pingzero, waveform, dnstest, dnsleak, nextdns-durum, ports, myip, dpi
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+param()
+
 if (-not (Test-Path 'Function:\Get-KaanProfileRoot')) {
     $corePath = Join-Path $PSScriptRoot 'core.ps1'
     if (Test-Path -LiteralPath $corePath) { . $corePath }

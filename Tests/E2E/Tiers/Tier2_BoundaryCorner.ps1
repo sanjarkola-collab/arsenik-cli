@@ -4,6 +4,11 @@
 #  HTTP 429 rate limits, and missing package managers.
 # ==============================================================================
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingCmdletAliases', '', Justification = 'Intentional Turkish alias invocation verified by E2E tests.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Test mock signature or public compatibility parameter.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '', Justification = 'Captured output or E2E test harness state.')]
+param()
+
 $projectRoot = Get-ProjectRoot
 $subsystemsDir = Join-Path $projectRoot 'subsystems'
 $profilePath = Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'
@@ -720,10 +725,37 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
             function global:Remove-KaanGoodbyeDpi { param([switch]$DryRun) $script:capturedDryRun = [bool]$DryRun }
             dpi-durdur -DryRun
             Write-Output ('DPI_DRYRUN_OK:' + ($script:capturedDryRun -eq $true))
+
+            # New -Json contracts under StrictMode (driver-liste, cliguncelle, sansur-tara, dnstest, pingzero)
+            function global:Get-PnpDevice { param($Status, $ErrorAction) $null = $Status, $ErrorAction; @() }
+            $drvJson = driver-liste -ProblemOnly -Json | ConvertFrom-Json
+            $cliJson = cliguncelle -DryRun -Json -Tool @('nonexistent_tool_xyz') | ConvertFrom-Json
+            function global:Get-KaanUtilRoot { $null }
+            function global:Invoke-WebRequest { param($Uri, [switch]$UseBasicParsing, $TimeoutSec, $ErrorAction) $null = $Uri, $UseBasicParsing, $TimeoutSec, $ErrorAction; [pscustomobject]@{ StatusCode = 200 } }
+            $dpiScanJson = dpi tara -Json | ConvertFrom-Json
+            $badDnsJson = dnstest -Domain 'invalid..domain' -Json | ConvertFrom-Json
+            function global:Invoke-ArsenikPingZeroEngine {
+                param($Count, [switch]$Quiet)
+                $null = $Count, $Quiet
+                [pscustomobject]@{
+                    Status = 'Success'; BestHub = 'MockHub'; BestAvgMs = 12.5; BestP95Ms = 15.0; JitterMs = 1.2; GamingGrade = 'Kusursuz'
+                    Targets = @([pscustomobject]@{ Name = 'MockHub'; Address = '1.1.1.1'; Protocol = 'ICMP'; AvgMs = 12.5; P95Ms = 15.0; JitterMs = 1.2; LossPct = 0; Replies = 1 })
+                }
+            }
+            $pzJson = pingzero -Count 1 -Json | ConvertFrom-Json
+            $newJsonOk = (
+                $drvJson.Mode -eq 'ProblemOnly' -and $drvJson.ErrorCount -eq 0 -and
+                $cliJson.DryRun -eq $true -and $null -ne $cliJson.CheckedCount -and
+                $dpiScanJson.TotalCount -eq 3 -and $dpiScanJson.BlockedCount -eq 0 -and
+                $badDnsJson.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($badDnsJson.Error) -and
+                $pzJson.Status -eq 'Success' -and $pzJson.Count -eq 1 -and $pzJson.Targets[0].Host -eq '1.1.1.1'
+            )
+            Write-Output ('NEW_JSON_CONTRACTS_OK:' + $newJsonOk)
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'TEMIZLE_OK:True'
         Assert-Match -Actual $result.StdOut -Pattern 'JSON_ALL_OK:True'
         Assert-Match -Actual $result.StdOut -Pattern 'DPI_DRYRUN_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'NEW_JSON_CONTRACTS_OK:True'
     }
 }

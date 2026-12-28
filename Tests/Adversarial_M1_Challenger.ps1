@@ -5,6 +5,9 @@
 # ==============================================================================
 
 [CmdletBinding()]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Legacy test harness compatibility.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Legacy test harness compatibility.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Legacy test harness compatibility.')]
 param(
     [switch]$VerboseOutput
 )
@@ -83,23 +86,23 @@ if ([System.IO.File]::Exists($corePath)) {
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
     [GC]::Collect()
-    
+
     $proc = [System.Diagnostics.Process]::GetCurrentProcess()
     $proc.Refresh()
     $hStart = $proc.HandleCount
-    
+
     for ($i = 0; $i -lt 500; $i++) {
         $null = Test-KaanProfileElevated -Quiet
     }
-    
+
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
     [GC]::Collect()
-    
+
     $proc.Refresh()
     $hEnd = $proc.HandleCount
     $hDelta = $hEnd - $hStart
-    
+
     # If handles leaked per call, delta would be >= 400. Strict threshold: delta <= 10.
     $handleOk = ($hDelta -le 10)
     Record-TestResult -TestId "ADV-HANDLE-01" `
@@ -164,12 +167,12 @@ if ([System.IO.File]::Exists($loaderProfile)) {
     # Reset profile state for testing
     $global:ArsenikProfileLoaded = $false
     . $loaderProfile
-    
+
     # Inject a dummy stub pointing to a nonexistent function in 'core'
     $stubCmd = 'adv-dummy-nonexistent-command'
     $scriptBlock = [scriptblock]::Create("function global:$stubCmd { Invoke-ArsenikLazy -Module 'core' -Command '$stubCmd' -Arguments `$args }")
     . $scriptBlock
-    
+
     $recursionIntercepted = $false
     $caughtException = $null
     $errOut = $null
@@ -188,10 +191,10 @@ if ([System.IO.File]::Exists($loaderProfile)) {
             $recursionIntercepted = $true
         }
     }
-    
+
     $stubRemoved = (-not (Get-Command -Name $stubCmd -ErrorAction SilentlyContinue))
     $antiRecursionOk = ($recursionIntercepted -and $stubRemoved)
-    
+
     Record-TestResult -TestId "ADV-RECURSE-01" `
         -Description "Anti-Recursion Interception for Undefined Subsystem Command" `
         -Category "Fault Tolerance" `
@@ -245,7 +248,7 @@ try {
     $gitSubDir = Join-Path $tempDir 'corrupt_head\.git'
     $null = New-Item -ItemType Directory -Path $gitSubDir -Force
     $null = New-Item -ItemType File -Path (Join-Path $gitSubDir 'HEAD') -Force
-    
+
     $saved = $PWD.Path
     Set-Location -LiteralPath (Split-Path -Parent $gitSubDir)
     try {
@@ -256,7 +259,7 @@ try {
         $gitSurvives = $false
         $gitErrors += "Exception on 0-byte HEAD: " + $_.Exception.Message
     }
-    
+
     # Subtest 6B: Truncated SHA (4 chars instead of 7)
     $global:LASTEXITCODE = 0
     [System.IO.File]::WriteAllText((Join-Path $gitSubDir 'HEAD'), 'abcd')
@@ -267,7 +270,7 @@ try {
         $gitSurvives = $false
         $gitErrors += "Exception on short commit SHA: " + $_.Exception.Message
     }
-    
+
     # Subtest 6C: Corrupt .git worktree pointer file with invalid path
     $global:LASTEXITCODE = 0
     $wtDir = Join-Path $tempDir 'broken_worktree'
@@ -281,7 +284,7 @@ try {
         $gitSurvives = $false
         $gitErrors += "Exception on invalid worktree pointer: " + $_.Exception.Message
     }
-    
+
     Set-Location -LiteralPath $saved
     if ($global:LASTEXITCODE -ne 0) { $gitErrors += "Get-ArsenikGitBranch clobbered LASTEXITCODE to $global:LASTEXITCODE" }
 } finally {
@@ -313,6 +316,30 @@ Record-TestResult -TestId "ADV-IDEMP-01" `
     -Category "Stability" `
     -Passed $idempotentOk `
     -Details $idempDetails
+
+# ----------------------------------------------------------------------
+# 8. ADVERSARIAL STRESS: PLUGIN VALIDATOR & TR-TR REGEX HYGIENE
+# ----------------------------------------------------------------------
+$plugAdvOk = $true
+$plugAdvMsg = 'Empty/malformed plugin dir handled cleanly with StrictMode & tr-TR safety'
+try {
+    $toolsScript = Join-Path $root 'subsystems\tools.ps1'
+    . $toolsScript
+    $nonExistent = Join-Path ([System.IO.Path]::GetTempPath()) ('ArsenikMissingPlug_' + [System.Guid]::NewGuid().ToString('N'))
+    $vObj = arsenik-eklenti validate -LocalDir $nonExistent -Json | ConvertFrom-Json
+    if ($vObj.Passed -ne $true -or $vObj.Count -ne 0) {
+        $plugAdvOk = $false
+        $plugAdvMsg = "Unexpected validate result on missing dir: Passed=$($vObj.Passed), Count=$($vObj.Count)"
+    }
+} catch {
+    $plugAdvOk = $false
+    $plugAdvMsg = $_.Exception.Message
+}
+Record-TestResult -TestId "ADV-PLUGIN-01" `
+    -Description "Plugin Validator Resilience on Missing Directory & JSON Contract" `
+    -Category "Fault Tolerance" `
+    -Passed $plugAdvOk `
+    -Details $plugAdvMsg
 
 $passedCount = @($results | Where-Object Status -eq 'PASS').Count
 $failedCount = @($results | Where-Object Status -eq 'FAIL').Count

@@ -2,6 +2,9 @@
 #  ARSENIK CLI - NETWORK / DNS & NEXTDNS
 # ==============================================================================
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
+param()
+
 function global:ConvertTo-ArsenikDnsWireQuery {
     [CmdletBinding()]
     [OutputType([byte[]])]
@@ -181,12 +184,15 @@ function global:dnstest {
     [CmdletBinding()]
     param(
         [string]$Domain = 'google.com',
-        [string]$NextDnsProfileId = ''
+        [string]$NextDnsProfileId = '',
+        [switch]$Json
     )
 
     $Domain = if ($null -eq $Domain) { '' } else { $Domain.Trim() }
     $lookupDomain = $Domain.TrimEnd('.')
-    Write-ArsenikBanner -Title ("DNS & DoH COZUMLEME TESTI ($Domain)") -Accent 'Cyan'
+    if (-not $Json) {
+        Write-ArsenikBanner -Title ("DNS & DoH COZUMLEME TESTI ($Domain)") -Accent 'Cyan'
+    }
 
     $nextDnsProfile = $NextDnsProfileId
     if ([string]::IsNullOrWhiteSpace($nextDnsProfile)) { $nextDnsProfile = $env:NEXTDNS_PROFILE_ID }
@@ -214,6 +220,16 @@ function global:dnstest {
         $dnsParamAAAA = [Convert]::ToBase64String($wireQueryAAAA).TrimEnd('=').Replace('+', '-').Replace('/', '_')
     } catch {
         Write-KaanProfileTrace -Scope 'DnsBench' -Message "DNS wire sorgusu olusturulamadi ($Domain): $($_.Exception.Message)"
+        if ($Json) {
+            return ([ordered]@{
+                TimestampUtc = [DateTime]::UtcNow.ToString('o')
+                Hostname     = $Domain
+                Count        = 0
+                Fastest      = $null
+                Error        = $_.Exception.Message
+                Results      = @()
+            } | ConvertTo-Json -Depth 5)
+        }
         Write-ArsenikKV -Key 'Hata' -Value $_.Exception.Message -ValueColor 'Red'
         Write-Host ''
         return
@@ -291,10 +307,20 @@ function global:dnstest {
 
     $fastestName = $null
     $fastestMs = 999999.0
+    $jsonRows = [System.Collections.Generic.List[object]]::new()
     try {
         foreach ($ep in $dohEndpoints) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $ipStr = 'Cozulemedi'
+            $errMsg = $null
+            $protoLabel = if ($ep.ContainsKey('Type') -and $ep['Type'] -eq 'System') {
+                'System'
+            } elseif ($ep.RequiresHttp2 -and -not $supportsHttp2) {
+                'DoT'
+            } else {
+                'DoH'
+            }
+            $serverLabel = if ($ep.ContainsKey('Url')) { [string]$ep['Url'] } else { 'OS-Resolver' }
             try {
                 if ($ep.ContainsKey('Type') -and $ep['Type'] -eq 'System') {
                     $addrs = [System.Net.Dns]::GetHostAddresses($lookupDomain)
@@ -311,16 +337,38 @@ function global:dnstest {
                     }
                 }
             } catch {
+                $errMsg = $_.Exception.Message
                 Write-KaanProfileTrace -Scope 'DnsBench' -Message "Cozumleyici yanit vermedi ($($ep.Name) / $Domain): $($_.Exception.Message)"
             }
             $sw.Stop()
             $ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 1)
             $isOk = ($ipStr -ne 'Cozulemedi')
             if ($isOk -and $ms -lt $fastestMs) { $fastestMs = $ms; $fastestName = $ep.Name }
-            Write-ArsenikKV -Key $ep.Name -Value ("{0,-18} ({1} ms)" -f $ipStr, $ms) -ValueColor $(if ($isOk) { 'Green' } else { 'Red' })
+            $jsonRows.Add([pscustomobject]@{
+                Provider   = [string]$ep.Name
+                Protocol   = $protoLabel
+                Server     = $serverLabel
+                LatencyMs  = $ms
+                Status     = if ($isOk) { 'Ok' } else { 'Failed' }
+                ResolvedIp = if ($isOk) { $ipStr } else { $null }
+                Error      = $errMsg
+            })
+            if (-not $Json) {
+                Write-ArsenikKV -Key $ep.Name -Value ("{0,-18} ({1} ms)" -f $ipStr, $ms) -ValueColor $(if ($isOk) { 'Green' } else { 'Red' })
+            }
         }
     } finally {
         if ($dohClient) { $dohClient.Dispose() }
+    }
+    if ($Json) {
+        $fastestObj = if ($fastestName) { [ordered]@{ Provider = $fastestName; LatencyMs = $fastestMs } } else { $null }
+        return ([ordered]@{
+            TimestampUtc = [DateTime]::UtcNow.ToString('o')
+            Hostname     = $Domain
+            Count        = $jsonRows.Count
+            Fastest      = $fastestObj
+            Results      = @($jsonRows)
+        } | ConvertTo-Json -Depth 5)
     }
     if ($fastestName) {
         Write-ArsenikKV -Key 'En Hizli' -Value ("{0} ({1} ms)" -f $fastestName, $fastestMs) -ValueColor 'Cyan'
@@ -665,8 +713,8 @@ function global:nextdns-durum {
     )
 
     $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool](Get-Variable -Name 'ArsenikUiLoaded' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
-    if (-not $Json -and -not $uiLoaded) {
-        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+    if (-not $Json -and -not $uiLoaded -and -not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $parentDir = Split-Path -Path $PSScriptRoot -Parent
         foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
             if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
         }

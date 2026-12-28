@@ -4,6 +4,10 @@
 # ==============================================================================
 
 # -- 1. Idempotency Guard (Prevents duplicate initialization in nested shells)
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
+param()
+
 if ($global:ArsenikProfileLoaded) { return }
 $global:ArsenikProfileLoaded = $true
 
@@ -596,7 +600,7 @@ $global:ArsenikStubs = @{
         'waveform',
         'dpi', 'dpi-durum', 'sansur-tara', 'dpi-tara', 'dpi-baslat', 'dpi-durdur'
     )
-    'tools'    = @('arsenik-eklenti', 'Get-ArsenikLocalPlugin', 'Invoke-ArsenikLocalPluginLoad')
+    'tools'    = @('arsenik-eklenti', 'Get-ArsenikLocalPlugin', 'Test-ArsenikLocalPlugin', 'Invoke-ArsenikLocalPluginLoad')
     'help'     = @('yardim')
 }
 $script:stubs = $global:ArsenikStubs
@@ -664,6 +668,7 @@ function global:dpi-baslat { if ($MyInvocation.ExpectingInput) { $input | Invoke
 function global:dpi-durdur { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'dpi-durdur' $args } else { Invoke-ArsenikLazy 'network' 'dpi-durdur' $args } }
 function global:arsenik-eklenti { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'arsenik-eklenti' $args } else { Invoke-ArsenikLazy 'tools' 'arsenik-eklenti' $args } }
 function global:Get-ArsenikLocalPlugin { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'Get-ArsenikLocalPlugin' $args } else { Invoke-ArsenikLazy 'tools' 'Get-ArsenikLocalPlugin' $args } }
+function global:Test-ArsenikLocalPlugin { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'Test-ArsenikLocalPlugin' $args } else { Invoke-ArsenikLazy 'tools' 'Test-ArsenikLocalPlugin' $args } }
 function global:Invoke-ArsenikLocalPluginLoad { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'Invoke-ArsenikLocalPluginLoad' $args } else { Invoke-ArsenikLazy 'tools' 'Invoke-ArsenikLocalPluginLoad' $args } }
 
 # Fast Global Aliases for Turkish-char / Hyphen Variants (Zero Function Parse Overhead)

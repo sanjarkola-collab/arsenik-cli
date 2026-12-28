@@ -7,6 +7,11 @@
 # ==============================================================================
 
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseOutputTypeCorrectly', '', Justification = 'Function returns composite, nullable, or -Json switch-dependent output.')]
+param()
+
 function global:driverguncelle {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -273,7 +278,7 @@ Set-Alias -Name 'cligüncelle'     -Value 'cliguncelle'     -Scope Global -Error
 function global:driver-liste {
     <#
     .SYNOPSIS
-        Windows tarafindan taninan imzali ve onayli aygit suruculerini listeler.
+        Windows tarafindan taninan imzali ve onayli aygit suruculerini listeler (-Json destekli).
     #>
     [CmdletBinding()]
     param(
@@ -282,21 +287,54 @@ function global:driver-liste {
 
         [switch]$ProblemOnly,
 
-        [string]$Class
+        [string]$Class,
+
+        [switch]$Json
     )
 
-    Write-ArsenikBanner -Title 'DRIVER LISTE | Windows Onayli Suruculer' -Accent 'Cyan'
+    if (-not $Json) {
+        Write-ArsenikBanner -Title 'DRIVER LISTE | Windows Onayli Suruculer' -Accent 'Cyan'
+    }
 
     if ($ProblemOnly) {
-        Write-Host "  -> Donanim saglik durumu denetleniyor..." -ForegroundColor Yellow
+        if (-not $Json) {
+            Write-Host "  -> Donanim saglik durumu denetleniyor..." -ForegroundColor Yellow
+        }
         $errors = @(Get-PnpDevice -Status Error,Degraded -ErrorAction SilentlyContinue)
+        $unknown = @(Get-PnpDevice -Status Unknown -ErrorAction SilentlyContinue)
+        if ($Json) {
+            $errRows = @(foreach ($d in $errors) {
+                if ($null -eq $d) { continue }
+                [pscustomobject]@{
+                    Status       = [string]$d.Status
+                    Class        = [string]$d.Class
+                    FriendlyName = [string]$d.FriendlyName
+                    InstanceId   = [string]$d.InstanceId
+                }
+            })
+            $unkRows = @(foreach ($d in $unknown) {
+                if ($null -eq $d) { continue }
+                [pscustomobject]@{
+                    Status       = [string]$d.Status
+                    Class        = [string]$d.Class
+                    FriendlyName = [string]$d.FriendlyName
+                    InstanceId   = [string]$d.InstanceId
+                }
+            })
+            return ([ordered]@{
+                Mode           = 'ProblemOnly'
+                ErrorCount     = $errRows.Count
+                UnknownCount   = $unkRows.Count
+                ProblemDevices = $errRows
+                UnknownDevices = $unkRows
+            } | ConvertTo-Json -Depth 5)
+        }
         if ($errors.Count -gt 0) {
             Write-Host ("`n  [!] {0} adet KRITIK / HATALI aygit bulundu:`n" -f $errors.Count) -ForegroundColor Red
             $errors | Select-Object Status, Class, FriendlyName, InstanceId | Format-Table -AutoSize
         } else {
             Write-Host "  [OK] Kritik veya hatali (Error/Degraded) donanim surucusu bulunamadi." -ForegroundColor Green
         }
-        $unknown = @(Get-PnpDevice -Status Unknown -ErrorAction SilentlyContinue)
         if ($unknown.Count -gt 0) {
             Write-Host ("  [*] {0} adet baglantisi kesilmis / pasif aygit kaydi mevcut." -f $unknown.Count) -ForegroundColor DarkGray
         }
@@ -304,23 +342,48 @@ function global:driver-liste {
         return
     }
 
-    Write-Host "  -> Surucu veritabani sorgulaniyor (hizli CIM ozellik projeksiyonu)..." -ForegroundColor DarkGray
-    $query = Get-CimInstance Win32_PnPSignedDriver -Property DeviceName, DriverVersion, Manufacturer, DriverDate, IsSigned, DeviceClass -ErrorAction SilentlyContinue | Where-Object { $_.DeviceName }
+    if (-not $Json) {
+        Write-Host "  -> Surucu veritabani sorgulaniyor (hizli CIM ozellik projeksiyonu)..." -ForegroundColor DarkGray
+    }
+    $query = @(Get-CimInstance Win32_PnPSignedDriver -Property DeviceName, DriverVersion, Manufacturer, DriverDate, IsSigned, DeviceClass -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ -and $_.DeviceName })
 
     if ($Filter) {
         $fLower = $Filter.ToLowerInvariant()
-        $query = $query | Where-Object {
-            ($null -ne $_.DeviceName -and $_.DeviceName.ToLowerInvariant().Contains($fLower)) -or
-            ($null -ne $_.Manufacturer -and $_.Manufacturer.ToLowerInvariant().Contains($fLower))
-        }
+        $query = @($query | Where-Object {
+            ($null -ne $_.DeviceName -and ([string]$_.DeviceName).ToLowerInvariant().Contains($fLower)) -or
+            ($null -ne $_.Manufacturer -and ([string]$_.Manufacturer).ToLowerInvariant().Contains($fLower))
+        })
     }
 
     if ($Class) {
         $cLower = $Class.ToLowerInvariant()
-        $query = $query | Where-Object { $null -ne $_.DeviceClass -and $_.DeviceClass.ToLowerInvariant().Contains($cLower) }
+        $query = @($query | Where-Object { $null -ne $_.DeviceClass -and ([string]$_.DeviceClass).ToLowerInvariant().Contains($cLower) })
     }
 
     $sorted = @($query | Sort-Object DeviceName)
+    if ($Json) {
+        $drvRows = @(foreach ($drv in $sorted) {
+            $drvDate = if ($null -ne $drv.PSObject.Properties['DriverDate'] -and $null -ne $drv.DriverDate) {
+                try { ([datetime]$drv.DriverDate).ToString('yyyy-MM-dd') } catch { [string]$drv.DriverDate }
+            } else { $null }
+            [pscustomobject]@{
+                DeviceName    = [string]$drv.DeviceName
+                DriverVersion = [string]$drv.DriverVersion
+                Manufacturer  = if ($drv.Manufacturer) { [string]$drv.Manufacturer } else { 'Bilinmiyor' }
+                DeviceClass   = [string]$drv.DeviceClass
+                DriverDate    = $drvDate
+                IsSigned      = [bool]$drv.IsSigned
+            }
+        })
+        return ([ordered]@{
+            Mode    = 'All'
+            Filter  = if ($Filter) { $Filter } else { '' }
+            Class   = if ($Class) { $Class } else { '' }
+            Count   = $drvRows.Count
+            Drivers = $drvRows
+        } | ConvertTo-Json -Depth 5)
+    }
+
     if ($sorted.Count -eq 0) {
         Write-Host "  [!] Filtre ile eslesen surucu bulunamadi." -ForegroundColor Yellow
         Write-Host "  ==========================================================================`n" -ForegroundColor Cyan
@@ -472,8 +535,8 @@ function global:temizle {
         Temp, CrashDump ve DNS onbellegini GUVENLI sekilde temizler.
     .DESCRIPTION
         Eski surum %TEMP% agacini yas filtresi ve izin listesi OLMADAN siliyordu.
-        Bu, calisan yapay zeka / gelistirme araclarini (Antigravity, MCP sunuculari,
-        IDE'ler, node) bozar: bu araclar acik dosyalarini ve soket/oturum
+        Bu, calisan gelistirme araclarini (IDE'ler, node, paket yoneticileri ve
+        kullanici nokta-dizinleri) bozar: bu araclar acik dosyalarini ve soket/oturum
         durumlarini %TEMP% altinda tutar. Ayni kusur depo tarafinda
         Invoke-KaanTweak/CleanTempFiles icin daha once tespit edilip duzeltilmisti;
         profil surumu geride kalmisti.
@@ -504,8 +567,8 @@ function global:temizle {
     )
 
     $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
-    if (-not $Json -and -not $uiLoaded) {
-        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+    if (-not $Json -and -not $uiLoaded -and -not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $parentDir = Split-Path -Path $PSScriptRoot -Parent
         foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
             if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
         }
@@ -522,19 +585,20 @@ function global:temizle {
 
     # Guvenilir arac kok dizinleri - SABIT KULLANICI ADI YOK, hepsi ortam
     # degiskenlerinden turetilir.
+    $userDotRoots = @(
+        if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE) -and (Test-Path -LiteralPath $env:USERPROFILE -PathType Container)) {
+            Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -Force -ErrorAction Ignore |
+                Where-Object { $_.Name.StartsWith('.', [StringComparison]::Ordinal) } |
+                ForEach-Object { $_.FullName }
+        }
+    )
     $trustedRoots = @(
         (Join-Path $env:LOCALAPPDATA 'Programs'),
-        (Join-Path $env:LOCALAPPDATA 'Antigravity'),
         (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'),
         (Join-Path $env:APPDATA    'Code'),
         (Join-Path $env:APPDATA    'npm'),
-        (Join-Path $env:USERPROFILE '.gemini'),
-        (Join-Path $env:USERPROFILE '.claude'),
-        (Join-Path $env:USERPROFILE '.hermes'),
-        (Join-Path $env:USERPROFILE '.cache'),
-        (Join-Path $env:USERPROFILE 'scoop'),
-        'C:\MCP'
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        (Join-Path $env:USERPROFILE 'scoop')
+    ) + $userDotRoots | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
 
     $esik = (Get-Date).AddHours(-[Math]::Abs($MinAgeHours))
     $silinen = 0; $korunan = 0; [long]$freedBytes = 0
@@ -542,13 +606,14 @@ function global:temizle {
     $recycleEmptied = $false
     $prefetchCleaned = $false
 
+    $hasTrustedFn = [bool](Get-Command -Name 'Test-KaanTrustedPath' -CommandType Function -ErrorAction SilentlyContinue)
     foreach ($kok in @($env:TEMP, "$env:SystemRoot\Temp", (Join-Path $env:LOCALAPPDATA 'CrashDumps'))) {
         if (-not $kok -or -not (Test-Path -LiteralPath $kok)) { continue }
         foreach ($item in @(Get-ChildItem -LiteralPath $kok -Force -ErrorAction SilentlyContinue)) {
             # En YENI damga: dizinlerde LastWriteTime yanilticidir.
             $damga = if ($item.CreationTime -gt $item.LastWriteTime) { $item.CreationTime } else { $item.LastWriteTime }
             if ($damga -gt $esik) { $korunan++; continue }
-            if (Test-KaanTrustedPath -Path $item.FullName -Roots $trustedRoots) { $korunan++; continue }
+            if ($hasTrustedFn -and (Test-KaanTrustedPath -Path $item.FullName -Roots $trustedRoots)) { $korunan++; continue }
             [long]$itemBytes = 0
             try {
                 if ($item.PSIsContainer) {
@@ -610,7 +675,11 @@ function global:temizle {
         }
     }
 
-    $freedDisplay = Format-KaanProfileSize $freedBytes
+    $freedDisplay = if (Get-Command -Name 'Format-KaanProfileSize' -CommandType Function -ErrorAction SilentlyContinue) {
+        Format-KaanProfileSize $freedBytes
+    } else {
+        "$freedBytes B"
+    }
     if ($Json) {
         return ([ordered]@{
             DryRun            = [bool]$DryRun
@@ -628,13 +697,24 @@ function global:temizle {
     $sectionTitle = if ($DryRun) { 'TEMIZLIK OZETI [DryRun]' } else { 'TEMIZLIK OZETI' }
     $countLabel = if ($DryRun) { 'Silinecek Oge' } else { 'Silinen Oge' }
     $gainLabel = if ($DryRun) { 'kazanilacak' } else { 'kazanildi' }
-    Write-ArsenikSection -Title $sectionTitle -Accent 'Green'
-    Write-ArsenikKV -Key $countLabel     -Value ("$silinen oge ($freedDisplay $gainLabel)") -ValueColor 'Green'
-    Write-ArsenikKV -Key 'Korunan Oge'   -Value ("$korunan oge (son $([Math]::Abs($MinAgeHours))s, aktif alt dosya veya arac dizini)") -ValueColor 'Muted'
-    Write-ArsenikKV -Key 'DNS Onbellek'  -Value $dnsStatusText -ValueColor $(if ($dnsFlushed) { 'Green' } else { 'Muted' })
-    Write-ArsenikKV -Key 'Cop Kutusu'    -Value $recycleStatusText -ValueColor $(if ($recycleEmptied) { 'Green' } else { 'Muted' })
-    Write-ArsenikSectionEnd
-    Write-Host ''
+    $protectedNote = "$korunan oge (son $([Math]::Abs($MinAgeHours)) saatten yeni, aktif alt dosya veya arac dizini)"
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title $sectionTitle -Accent 'Green'
+        Write-ArsenikKV -Key $countLabel     -Value ("$silinen oge ($freedDisplay $gainLabel)") -ValueColor 'Green'
+        Write-ArsenikKV -Key 'Korunan Oge'   -Value $protectedNote -ValueColor 'Muted'
+        Write-ArsenikKV -Key 'DNS Onbellek'  -Value $dnsStatusText -ValueColor $(if ($dnsFlushed) { 'Green' } else { 'Muted' })
+        Write-ArsenikKV -Key 'Cop Kutusu'    -Value $recycleStatusText -ValueColor $(if ($recycleEmptied) { 'Green' } else { 'Muted' })
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    } else {
+        Write-Host "  [$sectionTitle]" -ForegroundColor Green
+        Write-Host "  $countLabel : $silinen oge ($freedDisplay $gainLabel)" -ForegroundColor Green
+        Write-Host "  Korunan Oge   : $protectedNote" -ForegroundColor Gray
+        Write-Host "  DNS Onbellek  : $dnsStatusText" -ForegroundColor Gray
+        Write-Host "  Cop Kutusu    : $recycleStatusText" -ForegroundColor Gray
+        Write-Host ''
+    }
 }
 
 # DURUM: Canli Donanim, CPU, GPU, RAM %, Disk, IPv4 ve Uptime HUD Tablosu
@@ -649,8 +729,8 @@ function global:durum {
     )
 
     $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
-    if (-not $Json -and -not $uiLoaded) {
-        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+    if (-not $Json -and -not $uiLoaded -and -not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $parentDir = Split-Path -Path $PSScriptRoot -Parent
         foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
             if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
         }
@@ -804,24 +884,40 @@ function global:uptime {
     }
 
     $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool]$global:ArsenikUiLoaded
-    if (-not $uiLoaded) {
-        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+    if (-not $uiLoaded -and -not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $parentDir = Split-Path -Path $PSScriptRoot -Parent
         foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
             if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
         }
     }
 
-    Write-ArsenikSection -Title 'UPTIME' -Accent 'Cyan'
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title 'UPTIME' -Accent 'Cyan'
+        if ($boot) {
+            Write-ArsenikKV -Key 'Sistem acik'     -Value ("{0}  (acilis {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $boot)), $boot) -ValueColor 'Cyan'
+        } else {
+            Write-ArsenikKV -Key 'Sistem acik'     -Value 'okunamadi (ayrinti: kaantrace)' -ValueColor 'Amber'
+        }
+        if ($logon) {
+            Write-ArsenikKV -Key 'Windows oturumu' -Value ("{0}  (giris {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $logon)), $logon) -ValueColor 'Cyan'
+        }
+        Write-ArsenikKV -Key 'Bu terminal'         -Value ("{0}  (baslangic {1:HH:mm})" -f (& $formatSpan ($now - $shellStart)), $shellStart) -ValueColor 'Green'
+        Write-ArsenikSectionEnd
+        Write-Host ''
+        return
+    }
+
+    Write-Host ''
     if ($boot) {
-        Write-ArsenikKV -Key 'Sistem acik'     -Value ("{0}  (acilis {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $boot)), $boot) -ValueColor 'Cyan'
+        Write-Host ("  Sistem acik      : {0}   (acilis {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $boot)), $boot) -ForegroundColor Cyan
     } else {
-        Write-ArsenikKV -Key 'Sistem acik'     -Value 'okunamadi (ayrinti: kaantrace)' -ValueColor 'Amber'
+        Write-Host '  Sistem acik      : okunamadi (ayrinti: kaantrace)' -ForegroundColor Yellow
     }
     if ($logon) {
-        Write-ArsenikKV -Key 'Windows oturumu' -Value ("{0}  (giris {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $logon)), $logon) -ValueColor 'Cyan'
+        Write-Host ("  Windows oturumu  : {0}   (giris {1:yyyy-MM-dd HH:mm})" -f (& $formatSpan ($now - $logon)), $logon) -ForegroundColor Cyan
     }
-    Write-ArsenikKV -Key 'Bu terminal'         -Value ("{0}  (baslangic {1:HH:mm})" -f (& $formatSpan ($now - $shellStart)), $shellStart) -ValueColor 'Green'
-    Write-ArsenikSectionEnd
+    Write-Host ("  Bu terminal      : {0}   (baslangic {1:HH:mm})" -f (& $formatSpan ($now - $shellStart)), $shellStart) -ForegroundColor Cyan
     Write-Host ''
 }
 

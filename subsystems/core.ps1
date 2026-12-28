@@ -6,6 +6,9 @@
 # ==============================================================================
 
 # -- 0. Register Subsystem Load Status in Global Tracking Table
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+param()
+
 if (-not (Test-Path 'Variable:global:ArsenikLoadedSubsystems') -or $null -eq $global:ArsenikLoadedSubsystems) {
     $global:ArsenikLoadedSubsystems = @{}
 }

@@ -3,6 +3,13 @@
 #  Comprehensive verification of all 22 inventoried features (>= 5 tests each)
 # ==============================================================================
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingCmdletAliases', '', Justification = 'Intentional Turkish alias invocation verified by E2E tests.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Test mock signature or public compatibility parameter.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '', Justification = 'Captured output or E2E test harness state.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Existing test/helper API name kept for backward compatibility.')]
+param()
+
 $projectRoot = Get-ProjectRoot
 $subsystemsDir = Join-Path $projectRoot 'subsystems'
 $profilePath = Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'
@@ -2214,5 +2221,41 @@ Describe 'Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'SPARSE_OK:True'
+    }
+
+    It 'F28.1: arsenik-eklenti validate detects valid, syntax-broken, and secret/iex plugins (human & -Json)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('ArsenikPlugTest_' + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpDir -Force
+            try {
+                $utf8Bom = [Text.UTF8Encoding]::new($true)
+                $validBody = "function global:Test-ArsenikSamplePlugin { 'ok' }`r`n"
+                $brokenBody = "function global:Broken { if (1 -eq 1) {`r`n"
+                $tok = 'ghp' + '_' + ('A' * 24)
+                $riskyBody = "`$dummy = '$tok'`r`nInvoke-Expression 'Write-Host hi'`r`n"
+                [IO.File]::WriteAllText((Join-Path $tmpDir '01_valid.ps1'), $validBody, $utf8Bom)
+                [IO.File]::WriteAllText((Join-Path $tmpDir '02_broken.ps1'), $brokenBody, $utf8Bom)
+                [IO.File]::WriteAllText((Join-Path $tmpDir '03_risky.ps1'), $riskyBody, $utf8Bom)
+
+                $humanPass = arsenik-eklenti validate -LocalDir $tmpDir
+                $jsonObj = arsenik-eklenti validate -LocalDir $tmpDir -Json | ConvertFrom-Json
+                $listObj = arsenik-eklenti list -LocalDir $tmpDir -Json | ConvertFrom-Json
+                $byName = @{}
+                foreach ($r in @($jsonObj.Results)) { $byName[$r.FileName] = $r }
+
+                $okValid = ($byName['01_valid.ps1'].Passed -eq $true -and $byName['01_valid.ps1'].AstErrorCount -eq 0 -and $byName['01_valid.ps1'].HasBom -eq $true)
+                $okBroken = ($byName['02_broken.ps1'].Passed -eq $false -and $byName['02_broken.ps1'].AstErrorCount -gt 0)
+                $okRisky = ($byName['03_risky.ps1'].Passed -eq $false -and $byName['03_risky.ps1'].SecretHits -ge 1 -and $byName['03_risky.ps1'].UnsafeIexCalls -ge 1)
+                $okMeta = ($humanPass -eq $false -and $jsonObj.Passed -eq $false -and $jsonObj.Count -eq 3 -and $jsonObj.PassedCount -eq 1 -and $jsonObj.FailedCount -eq 2 -and $listObj.Count -eq 3)
+                Write-Output ('PLUGIN_VALIDATE_OK:' + ($okValid -and $okBroken -and $okRisky -and $okMeta))
+            } finally {
+                if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'PLUGIN_VALIDATE_OK:True'
     }
 }

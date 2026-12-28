@@ -4,6 +4,7 @@
 # ==============================================================================
 
 [CmdletBinding()]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Legacy test harness compatibility.')]
 param(
     [int]$Iterations = 10
 )
@@ -28,7 +29,7 @@ function Measure-ProcessExecution {
     $stdout = $proc.StandardOutput.ReadToEnd()
     $proc.WaitForExit()
     $sw.Stop()
-    
+
     return [PSCustomObject]@{
         TotalWallClockMs = $sw.ElapsedMilliseconds
         ExitCode         = $proc.ExitCode
@@ -103,7 +104,7 @@ for ($i = 1; $i -le $Iterations; $i++) {
 # Calculate statistics
 function Get-BenchmarkStats {
     param([string]$Platform, [int[]]$Base, [int[]]$Loaded, [int[]]$InProc)
-    
+
     $avgBase = ($Base | Measure-Object -Average).Average
     $avgLoaded = ($Loaded | Measure-Object -Average).Average
     $avgInProc = ($InProc | Measure-Object -Average).Average
@@ -112,7 +113,7 @@ function Get-BenchmarkStats {
     $minInProc = ($InProc | Measure-Object -Minimum).Minimum
     $maxInProc = ($InProc | Measure-Object -Maximum).Maximum
     $netOverhead = $avgLoaded - $avgBase
-    
+
     return [PSCustomObject]@{
         Platform        = $Platform
         AvgBaselineMs   = [math]::Round($avgBase, 1)

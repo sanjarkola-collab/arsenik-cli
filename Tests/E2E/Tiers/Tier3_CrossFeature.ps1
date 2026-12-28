@@ -4,6 +4,10 @@
 #  discovery, guncelle -Full pipeline, and Turkish char auto-resolution.
 # ==============================================================================
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '', Justification = 'Captured output or E2E test harness state.')]
+param()
+
 $projectRoot = Get-ProjectRoot
 $subsystemsDir = Join-Path $projectRoot 'subsystems'
 $profilePath = Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'
@@ -121,5 +125,21 @@ Describe 'Tier 3: CommandNotFound Auto-Resolution Pipeline' -Tier 3 {
             Write-Output ('RESOLVED_HIZ:' + ($null -ne $cmd))
         }
         Assert-Match -Actual $result.StdOut -Pattern 'RESOLVED_HIZ:True'
+    }
+
+    It 'T3.7: yardim arac documents arsenik-eklenti validate and lazy stub triggers tools subsystem cleanly' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $hOut = yardim -Kategori 'arac' 6>&1 | Out-String
+            $res = arsenik-eklenti help -Json | ConvertFrom-Json
+            $hasValidate = (@($res.Commands) -contains 'validate')
+            Write-Output ('TOOLS_LAZY_JSON_OK:' + ($hasValidate -and $res.Passed -eq $true))
+            Write-Output ('HELP_OK:' + ($null -ne (Get-Command -Name 'Test-ArsenikLocalPlugin' -ErrorAction SilentlyContinue)))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'TOOLS_LAZY_JSON_OK:True'
+        Assert-Match -Actual $result.StdOut -Pattern 'HELP_OK:True'
     }
 }

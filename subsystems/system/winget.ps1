@@ -5,6 +5,10 @@
 # ==============================================================================
 #  GUNCELLE: HIZLI WINGET VE EKOSISTEM GUNCELLEME (ARSENIK ENGINE v2)
 # ==============================================================================
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
+param()
+
 function global:Remove-ArsenikAnsiAndSpinner {
     [CmdletBinding()]
     [OutputType([string])]

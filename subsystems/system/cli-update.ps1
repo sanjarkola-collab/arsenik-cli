@@ -506,9 +506,11 @@ function global:cliguncelle {
         [switch]$IncludePipPackages,
         [switch]$IncludeModules,
         [string[]]$Tool = @(),
-        [string[]]$Exclude = @()
+        [string[]]$Exclude = @(),
+        [switch]$Json
     )
 
+    $effectiveSilent = ($Silent -or $Json)
     $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference -or $DryRun
     if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('CLI Araclari', 'Guncelle') }
 
@@ -538,7 +540,7 @@ function global:cliguncelle {
         return $true
     }
 
-    if (-not $Silent) {
+    if (-not $effectiveSilent) {
         Write-Host "`n  ==========================================================================" -ForegroundColor Cyan
         Write-Host "   [CLI GUNCELLE] Gelistirici & Paket Yonetici CLI Araclari Motoru" -ForegroundColor White
         Write-Host "  ==========================================================================" -ForegroundColor Cyan
@@ -572,7 +574,7 @@ function global:cliguncelle {
     if (& $shouldRunTool @('npm', 'npm (-g)')) {
         $npmCmd = Get-Command npm.cmd, npm.exe, npm -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($npmCmd) {
-            if (-not $Silent) { Write-Host "  [1/10] npm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [1/10] npm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
             $npmExe = $npmCmd.Source
             $getNpmFiltered = {
                 param([int]$TimeoutSec)
@@ -645,7 +647,7 @@ function global:cliguncelle {
                     $rowAction = 'npm -g outdated (0 paket)'
                     $rowDiag   = 'Basarili'
                 }
-                if (-not $Silent) { Write-Host "     -> npm: $rowStatus" -ForegroundColor $(if ($rowStatus -eq 'Guncel') { 'Green' } else { 'Yellow' }) }
+                if (-not $effectiveSilent) { Write-Host "     -> npm: $rowStatus" -ForegroundColor $(if ($rowStatus -eq 'Guncel') { 'Green' } else { 'Yellow' }) }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'npm (-g)'
                     Status     = $rowStatus
@@ -656,7 +658,7 @@ function global:cliguncelle {
                 $lsInfo = & $getNpmFiltered 15
                 $validNpmPkgs = @($lsInfo.Valid)
                 $skippedLocalInvalid = $lsInfo.Skipped
-                if (-not $Silent) { Write-Host "     -> npm paketleri guncelleniyor (npm update -g)..." -ForegroundColor Yellow }
+                if (-not $effectiveSilent) { Write-Host "     -> npm paketleri guncelleniyor (npm update -g)..." -ForegroundColor Yellow }
 
                 if ($validNpmPkgs.Count -eq 0) {
                     $upArgs = @('update', '-g')
@@ -664,7 +666,7 @@ function global:cliguncelle {
                     $procRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $upArgs -TimeoutSeconds 90
                     $isOk = ($procRes.ExitCode -eq 0)
                     $diagMsg = if ($isOk -and $skippedLocalInvalid -gt 0) { "Basarili ($skippedLocalInvalid yerel/surumsuz atlandi)" } else { $procRes.Diagnostic }
-                    if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] npm paketleri guncellendi." } else { "[!] npm: $diagMsg" })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
+                    if (-not $effectiveSilent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] npm paketleri guncellendi." } else { "[!] npm: $diagMsg" })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
                     $cliResults.Add([PSCustomObject]@{
                         Tool       = 'npm (-g)'
                         Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
@@ -742,7 +744,7 @@ function global:cliguncelle {
                         $npmDiag   = if ($totalSkipped -gt 0) { "Basarili ($($npmState.Ok) guncel, $totalSkipped unresolvable/yerel atlandi)" } else { 'Basarili' }
                     }
 
-                    if (-not $Silent) { Write-Host ("     -> " + $(if ($npmStatus -eq 'Basarili') { "[OK] npm: $npmDiag" } else { "[!] npm ($npmStatus): $npmDiag" })) -ForegroundColor $(if ($npmStatus -eq 'Basarili') { 'Green' } else { 'Yellow' }) }
+                    if (-not $effectiveSilent) { Write-Host ("     -> " + $(if ($npmStatus -eq 'Basarili') { "[OK] npm: $npmDiag" } else { "[!] npm ($npmStatus): $npmDiag" })) -ForegroundColor $(if ($npmStatus -eq 'Basarili') { 'Green' } else { 'Yellow' }) }
                     $cliResults.Add([PSCustomObject]@{
                         Tool       = 'npm (-g)'
                         Status     = $npmStatus
@@ -764,7 +766,7 @@ function global:cliguncelle {
     # 2. PIP / PIPX (Python)
     if (& $shouldRunTool @('pip')) {
         if ($pipExe) {
-            if (-not $Silent) { Write-Host "  [2/10] pip paketleri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [2/10] pip paketleri taraniyor..." -ForegroundColor Cyan }
             if ($isSimulation) {
                 $scanProc = if ($uvExe -and $resolvedPython) {
                     Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('pip', 'list', '--outdated', '--python', $resolvedPython, '--format=json') -TimeoutSeconds 5
@@ -789,7 +791,7 @@ function global:cliguncelle {
                     $rowAction = if ($uvExe -and $resolvedPython) { "uv pip list --outdated ($outdatedCount paket)" } else { "pip list --outdated ($outdatedCount paket)" }
                     $rowDiag   = 'Basarili'
                 }
-                if (-not $Silent) { Write-Host ("     -> pip: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (5s)' } elseif ($outdatedCount -gt 0) { "Guncelleme Var ($outdatedCount paket)" } else { 'Guncel' })) -ForegroundColor $(if ($outdatedCount -gt 0 -or $scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
+                if (-not $effectiveSilent) { Write-Host ("     -> pip: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (5s)' } elseif ($outdatedCount -gt 0) { "Guncelleme Var ($outdatedCount paket)" } else { 'Guncel' })) -ForegroundColor $(if ($outdatedCount -gt 0 -or $scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'pip'
                     Status     = $rowStatus
@@ -810,7 +812,7 @@ function global:cliguncelle {
                 $pipTargets = @('pip')
                 if ($isUvPipManaged) { $pipTargets += 'uv' }
 
-                if (-not $Silent) { Write-Host ("     -> pip motoru guncelleniyor ({0})..." -f ($pipTargets -join ', ')) -ForegroundColor Yellow }
+                if (-not $effectiveSilent) { Write-Host ("     -> pip motoru guncelleniyor ({0})..." -f ($pipTargets -join ', ')) -ForegroundColor Yellow }
                 $procRes = if ($resolvedPython) {
                     Invoke-ArsenikCliProcess -FilePath $resolvedPython -ArgumentList (@('-m', 'pip', 'install', '--upgrade') + $pipTargets) -TimeoutSeconds 180
                 } else {
@@ -855,7 +857,7 @@ function global:cliguncelle {
                     }
                 }
 
-                if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] pip guncellendi." } else { "[!] pip: " + $diagStr })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
+                if (-not $effectiveSilent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] pip guncellendi." } else { "[!] pip: " + $diagStr })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'pip'
                     Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
@@ -902,12 +904,12 @@ function global:cliguncelle {
     if (& $shouldRunTool @('cargo')) {
         $cargoCmd = Get-Command cargo.exe, cargo -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($cargoCmd) {
-            if (-not $Silent) { Write-Host "  [3/10] cargo paketleri denetleniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [3/10] cargo paketleri denetleniyor..." -ForegroundColor Cyan }
             $cargoExe = $cargoCmd.Source
             $cargoUpdateCmd = Get-Command cargo-install-update.exe, cargo-install-update -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($cargoUpdateCmd) {
                 if ($isSimulation) {
-                    if (-not $Silent) { Write-Host "     -> cargo: cargo install-update simule edildi." -ForegroundColor Green }
+                    if (-not $effectiveSilent) { Write-Host "     -> cargo: cargo install-update simule edildi." -ForegroundColor Green }
                     $cliResults.Add([PSCustomObject]@{
                         Tool       = 'cargo'
                         Status     = 'Guncel'
@@ -925,7 +927,7 @@ function global:cliguncelle {
                     })
                 }
             } else {
-                if (-not $Silent) { Write-Host "     -> cargo kurulu, ancak cargo-install-update eklentisi yok." -ForegroundColor DarkGray }
+                if (-not $effectiveSilent) { Write-Host "     -> cargo kurulu, ancak cargo-install-update eklentisi yok." -ForegroundColor DarkGray }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'cargo'
                     Status     = 'Guncel'
@@ -947,7 +949,7 @@ function global:cliguncelle {
     if (& $shouldRunTool @('dotnet', 'dotnet tool')) {
         $dotnetCmd = Get-Command dotnet.exe, dotnet -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($dotnetCmd) {
-            if (-not $Silent) { Write-Host "  [4/10] dotnet tool bilesenleri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [4/10] dotnet tool bilesenleri taraniyor..." -ForegroundColor Cyan }
             $dotnetExe = $dotnetCmd.Source
             $dotnetTimeout = if ($isSimulation) { 3 } else { 15 }
             $chkProc = Invoke-ArsenikCliProcess -FilePath $dotnetExe -ArgumentList @('tool', 'list', '-g') -TimeoutSeconds $dotnetTimeout
@@ -960,7 +962,7 @@ function global:cliguncelle {
                     Diagnostic = $chkProc.Diagnostic
                 })
             } elseif ($cleanDotnetLog -match 'No .NET SDKs were found') {
-                if (-not $Silent) { Write-Host "     -> dotnet: Sadece .NET Runtime kurulu (SDK bulunamadi)." -ForegroundColor DarkGray }
+                if (-not $effectiveSilent) { Write-Host "     -> dotnet: Sadece .NET Runtime kurulu (SDK bulunamadi)." -ForegroundColor DarkGray }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'dotnet tool'
                     Status     = 'Atlandi'
@@ -969,7 +971,7 @@ function global:cliguncelle {
                 })
             } else {
                 if ($isSimulation) {
-                    if (-not $Silent) { Write-Host "     -> dotnet tool list -g tamamlandi." -ForegroundColor Green }
+                    if (-not $effectiveSilent) { Write-Host "     -> dotnet tool list -g tamamlandi." -ForegroundColor Green }
                     $cliResults.Add([PSCustomObject]@{
                         Tool       = 'dotnet tool'
                         Status     = 'Guncel'
@@ -979,7 +981,7 @@ function global:cliguncelle {
                 } else {
                     $procRes = Invoke-ArsenikCliProcess -FilePath $dotnetExe -ArgumentList @('tool', 'update', '-g', '--all') -TimeoutSeconds 180
                     $isOk = ($procRes.ExitCode -eq 0)
-                    if (-not $Silent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] dotnet global tools guncellendi." } else { "[!] dotnet tool: " + $procRes.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
+                    if (-not $effectiveSilent) { Write-Host ("     -> " + $(if ($isOk) { "[OK] dotnet global tools guncellendi." } else { "[!] dotnet tool: " + $procRes.Diagnostic })) -ForegroundColor $(if ($isOk) { 'Green' } else { 'Yellow' }) }
                     $cliResults.Add([PSCustomObject]@{
                         Tool       = 'dotnet tool'
                         Status     = if ($isOk) { 'Basarili' } else { 'Basarisiz' }
@@ -1001,10 +1003,10 @@ function global:cliguncelle {
     # 5. UV (Fast Python Packaging)
     if (& $shouldRunTool @('uv')) {
         if ($uvExe) {
-            if (-not $Silent) { Write-Host "  [5/10] uv araclari taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [5/10] uv araclari taraniyor..." -ForegroundColor Cyan }
             if ($isSimulation) {
                 $scanProc = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'list') -TimeoutSeconds 3
-                if (-not $Silent) { Write-Host ("     -> uv: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'tool listesi tarandi.' })) -ForegroundColor $(if ($scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
+                if (-not $effectiveSilent) { Write-Host ("     -> uv: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'tool listesi tarandi.' })) -ForegroundColor $(if ($scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'uv'
                     Status     = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Guncel' }
@@ -1012,7 +1014,7 @@ function global:cliguncelle {
                     Diagnostic = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Basarili' }
                 })
             } else {
-                if (-not $Silent) { Write-Host "     -> uv araclari ve motor denetleniyor..." -ForegroundColor Yellow }
+                if (-not $effectiveSilent) { Write-Host "     -> uv araclari ve motor denetleniyor..." -ForegroundColor Yellow }
                 $upTools = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'upgrade', '--all') -TimeoutSeconds 180
                 $cleanUpToolsLog = Remove-ArsenikAnsiAndSpinner -Text $upTools.CombinedLog
 
@@ -1065,7 +1067,7 @@ function global:cliguncelle {
                     }
                 }
 
-                if (-not $Silent) { Write-Host ("     -> " + $(if ($rowStatus -eq 'Basarili') { "[OK] uv: $rowDiag" } else { "[!] uv ($rowStatus): $rowDiag" })) -ForegroundColor $(if ($rowStatus -eq 'Basarili') { 'Green' } else { 'Yellow' }) }
+                if (-not $effectiveSilent) { Write-Host ("     -> " + $(if ($rowStatus -eq 'Basarili') { "[OK] uv: $rowDiag" } else { "[!] uv ($rowStatus): $rowDiag" })) -ForegroundColor $(if ($rowStatus -eq 'Basarili') { 'Green' } else { 'Yellow' }) }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'uv'
                     Status     = $rowStatus
@@ -1087,7 +1089,7 @@ function global:cliguncelle {
     if (& $shouldRunTool @('scoop')) {
         $scoopCmd = Get-Command scoop.cmd, scoop.exe, scoop.ps1, scoop -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($scoopCmd) {
-            if (-not $Silent) { Write-Host "  [6/10] scoop paketleri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [6/10] scoop paketleri taraniyor..." -ForegroundColor Cyan }
             $scoopExe = $scoopCmd.Source
             if ($isSimulation) {
                 $cliResults.Add([PSCustomObject]@{
@@ -1129,7 +1131,7 @@ function global:cliguncelle {
     if (& $shouldRunTool @('choco', 'chocolatey')) {
         $chocoCmd = Get-Command choco.exe, choco -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($chocoCmd) {
-            if (-not $Silent) { Write-Host "  [7/10] chocolatey paketleri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [7/10] chocolatey paketleri taraniyor..." -ForegroundColor Cyan }
             $chocoExe = $chocoCmd.Source
             if ($isSimulation) {
                 $cliResults.Add([PSCustomObject]@{
@@ -1162,11 +1164,11 @@ function global:cliguncelle {
     if (& $shouldRunTool @('gh')) {
         $ghCmd = Get-Command gh.exe, gh -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($ghCmd) {
-            if (-not $Silent) { Write-Host "  [8/10] GitHub CLI (gh) eklentileri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [8/10] GitHub CLI (gh) eklentileri taraniyor..." -ForegroundColor Cyan }
             $ghExe = $ghCmd.Source
             if ($isSimulation) {
                 $scanProc = Invoke-ArsenikCliProcess -FilePath $ghExe -ArgumentList @('extension', 'list') -TimeoutSeconds 3
-                if (-not $Silent) { Write-Host ("     -> gh: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'eklenti taramasi tamamlandi.' })) -ForegroundColor $(if ($scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
+                if (-not $effectiveSilent) { Write-Host ("     -> gh: " + $(if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'eklenti taramasi tamamlandi.' })) -ForegroundColor $(if ($scanProc.TimedOut) { 'Yellow' } else { 'Green' }) }
                 $cliResults.Add([PSCustomObject]@{
                     Tool       = 'gh'
                     Status     = if ($scanProc.TimedOut) { 'Tarama Siniri (3s)' } else { 'Guncel' }
@@ -1197,7 +1199,7 @@ function global:cliguncelle {
     if (& $shouldRunTool @('pnpm', 'pnpm (-g)')) {
         $pnpmCmd = Get-Command pnpm.cmd, pnpm.exe, pnpm -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($pnpmCmd) {
-            if (-not $Silent) { Write-Host "  [9/10] pnpm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [9/10] pnpm (-g) paketleri taraniyor..." -ForegroundColor Cyan }
             $pnpmExe = $pnpmCmd.Source
             if ($isSimulation) {
                 $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Guncel'; Action = 'pnpm list -g --depth=0'; Diagnostic = 'Basarili' })
@@ -1205,7 +1207,7 @@ function global:cliguncelle {
                 $lsProc = Invoke-ArsenikCliProcess -FilePath $pnpmExe -ArgumentList @('ls', '-g', '--depth=0') -TimeoutSeconds 10
                 $cleanPnpmLs = Remove-ArsenikAnsiAndSpinner -Text $lsProc.CombinedLog
                 if ($lsProc.ExitCode -eq 0 -and ([string]::IsNullOrWhiteSpace($cleanPnpmLs) -or $cleanPnpmLs -match '(?i)No global packages found')) {
-                    if (-not $Silent) { Write-Host "     -> [OK] pnpm: 0 global paket (guncel)." -ForegroundColor Green }
+                    if (-not $effectiveSilent) { Write-Host "     -> [OK] pnpm: 0 global paket (guncel)." -ForegroundColor Green }
                     $cliResults.Add([PSCustomObject]@{ Tool = 'pnpm (-g)'; Status = 'Guncel'; Action = 'pnpm ls -g (0 paket)'; Diagnostic = 'Basarili (0 global paket)' })
                 } else {
                     $procRes = Invoke-ArsenikCliProcess -FilePath $pnpmExe -ArgumentList @('update', '-g') -TimeoutSeconds 180
@@ -1222,7 +1224,7 @@ function global:cliguncelle {
     if (& $shouldRunTool @('bun')) {
         $bunCmd = Get-Command bun.exe, bun -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($bunCmd) {
-            if (-not $Silent) { Write-Host "  [10/10] bun denetleniyor..." -ForegroundColor Cyan }
+            if (-not $effectiveSilent) { Write-Host "  [10/10] bun denetleniyor..." -ForegroundColor Cyan }
             $bunExe = $bunCmd.Source
             if ($isSimulation) {
                 $cliResults.Add([PSCustomObject]@{ Tool = 'bun'; Status = 'Guncel'; Action = 'bun --version'; Diagnostic = 'Basarili' })
@@ -1274,7 +1276,7 @@ function global:cliguncelle {
     }
 
     # Standalone CLI Report (Arsenik Night TrueColor)
-    if (-not $Silent) {
+    if (-not $effectiveSilent) {
         Write-ArsenikBanner -Title 'CLI ARACLARI GUNCELLEME VE TESHIS RAPORU' -Accent 'Purple' -Width 78
         foreach ($r in $cliResults) {
             $lvl = switch -Wildcard ($r.Status) {
@@ -1293,6 +1295,29 @@ function global:cliguncelle {
         Write-Host ''
     }
 
+    if ($Json) {
+        $isElevated = if (Get-Command -Name 'Test-KaanProfileElevated' -CommandType Function -ErrorAction SilentlyContinue) {
+            [bool](Test-KaanProfileElevated -Quiet)
+        } else {
+            try {
+                ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            } catch { $false }
+        }
+        $updatedCount = @($cliResults | Where-Object { $_.Status -eq 'Basarili' }).Count
+        $skippedCount = @($cliResults | Where-Object { $_.Status -in @('Atlandi', 'Guncel') }).Count
+        $failedCount = @($cliResults | Where-Object { $_.Status -notin @('Basarili', 'Guncel', 'Atlandi') -and $_.Status -notlike '*Guncelleme*' -and $_.Status -notlike 'Tarama Siniri*' -and $_.Status -notlike 'Kilitli*' }).Count
+        return ([ordered]@{
+            TimestampUtc = [DateTime]::UtcNow.ToString('o')
+            DryRun       = [bool]$isSimulation
+            IsAdmin      = $isElevated
+            CheckedCount = $cliResults.Count
+            UpdatedCount = $updatedCount
+            SkippedCount = $skippedCount
+            FailedCount  = $failedCount
+            Tools        = @($cliResults)
+        } | ConvertTo-Json -Depth 5)
+    }
+
     return $cliResults
 }
 
@@ -1306,7 +1331,8 @@ function global:cli-guncelle {
         [switch]$IncludePipPackages,
         [switch]$IncludeModules,
         [string[]]$Tool = @(),
-        [string[]]$Exclude = @()
+        [string[]]$Exclude = @(),
+        [switch]$Json
     )
     if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('CLI Araclari', 'cli-guncelle')) {
         cliguncelle @PSBoundParameters

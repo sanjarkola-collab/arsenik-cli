@@ -4,6 +4,10 @@
 # ==============================================================================
 
 # Script-level test accumulator
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseOutputTypeCorrectly', '', Justification = 'Function returns composite, nullable, or -Json switch-dependent output.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Existing test/helper API name kept for backward compatibility.')]
+param()
+
 $script:TestResults = [System.Collections.Generic.List[PSCustomObject]]::new()
 $script:CurrentSuite = ''
 $script:CurrentTier = 0

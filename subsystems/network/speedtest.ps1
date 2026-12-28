@@ -11,6 +11,11 @@
 #  4. Fast.com (Netflix CDN): Netflix Open Connect CDN ile ISS video throttling tespiti
 #  5. PingZero: CS2, Valorant ve sunucu roundtrip ping testi
 # ==============================================================================
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseOutputTypeCorrectly', '', Justification = 'Function returns composite, nullable, or -Json switch-dependent output.')]
+param()
+
 function global:Test-BinaryTrust {
     [OutputType([bool])]
     [CmdletBinding()]
@@ -2673,7 +2678,7 @@ function global:hiz-capraz {
                     DownloadMbps          = $cfSpeed.DownloadMbps
                     UploadMbps            = $cfSpeed.UploadMbps
                     RateLimited           = $cfSpeed.RateLimited
-                    OfficialWaveformGrade = $cfSpeed.OfficialWaveformGrade
+                    OfficialWaveformGrade = if ($null -ne $cfSpeed.PSObject.Properties['OfficialWaveformGrade']) { $cfSpeed.OfficialWaveformGrade } else { $null }
                 }
                 if ($Quick -and -not $runAll -and (-not $waveformResult) -and ($null -ne $cfSpeed.Grade -and $cfSpeed.Grade -ne 'Olculemedi')) {
                     $waveformResult = ConvertTo-KaanProfileWaveformResult -Speed $cfSpeed
@@ -2963,9 +2968,13 @@ function global:hiz-capraz {
                 Write-ArsenikKV -Key 'Bloat Kaynagi' -KeyWidth 20 -Value $waveformResult.BloatSource -ValueColor $(if ($waveformResult.BloatSource -like 'Temiz*') { 'Green' } else { 'Amber' })
             }
         }
-        $okDispGrade = if ($ooklaResult -and $ooklaResult.OfficialWaveformGrade) { $ooklaResult.OfficialWaveformGrade } elseif ($ooklaResult) { $ooklaResult.Grade } else { $null }
+        $okOfficialGradeProp = if ($ooklaResult) { $ooklaResult.PSObject.Properties['OfficialWaveformGrade'] } else { $null }
+        $okGradeProp = if ($ooklaResult) { $ooklaResult.PSObject.Properties['Grade'] } else { $null }
+        $okOfficialGradeVal = if ($null -ne $okOfficialGradeProp) { $okOfficialGradeProp.Value } else { $null }
+        $okGradeVal = if ($null -ne $okGradeProp) { $okGradeProp.Value } else { $null }
+        $okDispGrade = if ($okOfficialGradeVal) { $okOfficialGradeVal } else { $okGradeVal }
         if ($ooklaResult -and $okDispGrade) {
-            $okStrictNote = if ($ooklaResult.Grade -and $ooklaResult.Grade -ne $okDispGrade) { " | Siki esik: $($ooklaResult.Grade)" } else { '' }
+            $okStrictNote = if ($okGradeVal -and $okGradeVal -ne $okDispGrade) { " | Siki esik: $okGradeVal" } else { '' }
             $okQueueNote = if ((($ooklaResult.DeltaDown -ge 1000) -or ($ooklaResult.DeltaUp -ge 1000)) -and $waveformResult -and ($waveformResult.DeltaDown -lt 200) -and ($waveformResult.DeltaUp -lt 200)) { ' (Coklu-akis TCP kuyruk doyumu)' } else { '' }
             Write-ArsenikKV -Key 'Bufferbloat (Ookla)' -KeyWidth 20 -Value ("[ {0} ] - Indirme: +{1} ms, Yukleme: +{2} ms{3}{4}" -f $okDispGrade, $ooklaResult.DeltaDown, $ooklaResult.DeltaUp, $okStrictNote, $okQueueNote) -ValueColor 'Amber'
         }
@@ -3241,20 +3250,73 @@ function global:speedtest {
 function global:pingzero {
     <#
     .SYNOPSIS
-        Riot Games, Valve CS2, Blizzard, Cloudflare ve Google sunucularina paralel gecikme ve jitter olcer.
+        Riot Games, Valve CS2, Blizzard, Cloudflare ve Google sunucularina paralel gecikme ve jitter olcer (-Json destekli).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
         [ValidateRange(1, 100)]
-        [int]$Count = 10
+        [int]$Count = 10,
+
+        [switch]$Json
     )
-    Write-ArsenikBanner -Title 'PINGZERO | Rekabetci Oyun & DNS Gecikme Testi' -Accent 'Amber'
-    $res = Invoke-ArsenikPingZeroEngine -Count $Count
-    if ($res.Status -eq 'Success') {
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikBanner' -CommandType Function -ErrorAction SilentlyContinue)
+    if (-not $Json) {
+        if ($useUi) {
+            Write-ArsenikBanner -Title 'PINGZERO | Rekabetci Oyun & DNS Gecikme Testi' -Accent 'Amber'
+        } else {
+            Write-Host ''
+            Write-Host '  [PINGZERO] REKABETCI OYUN SUNUCULARI GECIKME & JITTER TESTI' -ForegroundColor White
+        }
+    }
+    $res = Invoke-ArsenikPingZeroEngine -Count $Count -Quiet:$Json
+    if ($Json) {
+        $rawTargets = if ($null -ne $res -and $null -ne $res.PSObject.Properties['Targets']) { @($res.Targets) } else { @() }
+        $mappedTargets = @(
+            foreach ($row in $rawTargets) {
+                if ($null -eq $row) { continue }
+                $rowHost = if ($null -ne $row.PSObject.Properties['Address']) { [string]$row.Address } else { '' }
+                $rowP95 = if ($null -ne $row.PSObject.Properties['P95Ms']) { $row.P95Ms } else { $null }
+                $rowAvg = if ($null -ne $row.PSObject.Properties['AvgMs']) { $row.AvgMs } else { $null }
+                $rowJit = if ($null -ne $row.PSObject.Properties['JitterMs']) { $row.JitterMs } else { $null }
+                $rowLoss = if ($null -ne $row.PSObject.Properties['LossPct']) { $row.LossPct } else { 100 }
+                $rowReplies = if ($null -ne $row.PSObject.Properties['Replies']) { [int]$row.Replies } else { 0 }
+                $rowProto = if ($null -ne $row.PSObject.Properties['Protocol']) { [string]$row.Protocol } else { 'ICMP' }
+                [pscustomobject]@{
+                    Name     = [string]$row.Name
+                    Host     = $rowHost
+                    Protocol = $rowProto
+                    AvgMs    = $rowAvg
+                    P95Ms    = $rowP95
+                    JitterMs = $rowJit
+                    LossPct  = $rowLoss
+                    Status   = if ($rowReplies -gt 0) { 'Ok' } else { 'Timeout' }
+                }
+            }
+        )
+        $payload = [ordered]@{
+            TimestampUtc = [DateTime]::UtcNow.ToString('o')
+            Status       = if ($null -ne $res -and $null -ne $res.PSObject.Properties['Status']) { [string]$res.Status } else { 'Failed' }
+            BestHub      = if ($null -ne $res -and $null -ne $res.PSObject.Properties['BestHub']) { [string]$res.BestHub } else { '' }
+            BestAvgMs    = if ($null -ne $res -and $null -ne $res.PSObject.Properties['BestAvgMs']) { $res.BestAvgMs } else { $null }
+            BestP95Ms    = if ($null -ne $res -and $null -ne $res.PSObject.Properties['BestP95Ms']) { $res.BestP95Ms } else { $null }
+            JitterMs     = if ($null -ne $res -and $null -ne $res.PSObject.Properties['JitterMs']) { $res.JitterMs } else { $null }
+            GamingGrade  = if ($null -ne $res -and $null -ne $res.PSObject.Properties['GamingGrade']) { [string]$res.GamingGrade } else { '' }
+            Count        = $mappedTargets.Count
+            Targets      = $mappedTargets
+        }
+        return ($payload | ConvertTo-Json -Depth 5)
+    }
+    if ($null -ne $res -and $res.Status -eq 'Success') {
         $p95Note = if ($null -ne $res.BestP95Ms) { (", P95 {0} ms" -f $res.BestP95Ms) } else { '' }
-        Write-ArsenikKV -Key 'En Iyi Sunucu' -Value ("{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $res.BestHub, $res.BestAvgMs, $p95Note, $res.JitterMs) -ValueColor 'Green'
-        Write-ArsenikKV -Key 'E-Spor Durumu' -Value $res.GamingGrade -ValueColor 'Cyan'
+        $bestText = "{0} - ort. {1} ms{2}, jitter +-{3} ms" -f $res.BestHub, $res.BestAvgMs, $p95Note, $res.JitterMs
+        if ($useUi) {
+            Write-ArsenikKV -Key 'En Iyi Sunucu' -Value $bestText -ValueColor 'Green'
+            Write-ArsenikKV -Key 'E-Spor Durumu' -Value $res.GamingGrade -ValueColor 'Cyan'
+        } else {
+            Write-Host "  En Iyi Sunucu : $bestText" -ForegroundColor Green
+            Write-Host "  E-Spor Durumu : $($res.GamingGrade)" -ForegroundColor Cyan
+        }
     } else {
         Write-Host "  Uzak hedeflerin hicbiri ICMP yanitlamadi." -ForegroundColor Yellow
     }

@@ -2,6 +2,10 @@
 #  ARSENIK CLI - NETWORK / PORTS, IP & DPI
 # ==============================================================================
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
+param()
+
 function global:ports {
     <#
     .SYNOPSIS
@@ -247,9 +251,105 @@ function global:myip {
 
     $httpClient = $null
     $ctx = $null
+    $ctxCmd = Get-Command -Name 'Get-ArsenikNetworkContext' -CommandType Function -ErrorAction SilentlyContinue
+    if ($null -eq $ctxCmd) {
+        $getStandaloneProp = {
+            param($Obj, [string]$Name, $Default = '')
+            if ($null -eq $Obj) { return $Default }
+            if ($Obj -is [System.Collections.IDictionary]) {
+                if ($Obj.Contains($Name) -and $null -ne $Obj[$Name]) { return $Obj[$Name] }
+                return $Default
+            }
+            $p = $Obj.PSObject.Properties[$Name]
+            if ($null -ne $p -and $null -ne $p.Value) { return $p.Value }
+            return $Default
+        }
+        $defaultIndexes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.InterfaceIndex })
+        $localAddresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+            $null -ne $_ -and [string]$_.AddressState -eq 'Preferred' -and [string]$_.IPAddress -notlike '127.*' -and [string]$_.IPAddress -notlike '169.254.*'
+        } | Sort-Object { $defaultIndexes -notcontains [int]$_.InterfaceIndex }, InterfaceAlias)
+        $localIpv6List = @()
+        try {
+            $localIpv6List = @(Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object {
+                if ($null -eq $_ -or [string]$_.AddressState -ne 'Preferred') { return $false }
+                $addrText = [string]$_.IPAddress
+                $parsedAddr = $null
+                if (-not [System.Net.IPAddress]::TryParse($addrText, [ref]$parsedAddr)) { return $false }
+                if ($parsedAddr.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetworkV6) { return $false }
+                return ($addrText -ne '::1' -and $addrText -notlike 'fe80:*' -and $addrText -notlike 'fc*' -and $addrText -notlike 'fd*')
+            } | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" } | Select-Object -Unique)
+        } catch { $localIpv6List = @() }
+        $gateways = @()
+        try {
+            if (Get-Command -Name 'Get-KaanProfileDefaultGateway' -CommandType Function -ErrorAction SilentlyContinue) {
+                $gateways = @(Get-KaanProfileDefaultGateway)
+            }
+        } catch { $gateways = @() }
+        $extIp = ''; $extIpv6 = ''; $city = ''; $region = ''; $country = ''; $org = ''
+        try {
+            $ipInfo = Invoke-RestMethod -Uri 'https://ipinfo.io/json' -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+            $extIp   = [string](& $getStandaloneProp $ipInfo 'ip' '')
+            $city    = [string](& $getStandaloneProp $ipInfo 'city' '')
+            $region  = [string](& $getStandaloneProp $ipInfo 'region' '')
+            $country = [string](& $getStandaloneProp $ipInfo 'country' '')
+            $org     = [string](& $getStandaloneProp $ipInfo 'org' '')
+        } catch {
+            try {
+                $ipFallback = Invoke-RestMethod -Uri 'https://api.ipify.org?format=json' -UseBasicParsing -TimeoutSec ([math]::Min($TimeoutSec, 3)) -ErrorAction Stop
+                $extIp = [string](& $getStandaloneProp $ipFallback 'ip' '')
+            } catch { $extIp = '' }
+        }
+        try {
+            $v6Resp = Invoke-RestMethod -Uri 'https://api6.ipify.org?format=json' -UseBasicParsing -TimeoutSec ([math]::Min($TimeoutSec, 2)) -ErrorAction Stop
+            $v6Cand = [string](& $getStandaloneProp $v6Resp 'ip' '')
+            $parsedV6 = $null
+            if (-not [string]::IsNullOrWhiteSpace($v6Cand) -and [System.Net.IPAddress]::TryParse($v6Cand.Trim(), [ref]$parsedV6) -and $parsedV6.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+                $extIpv6 = $parsedV6.IPAddressToString
+            }
+        } catch { $extIpv6 = '' }
+        $localRows = @(foreach ($address in $localAddresses) {
+            [pscustomobject]@{
+                IPAddress      = [string]$address.IPAddress
+                PrefixLength   = [int]$address.PrefixLength
+                InterfaceAlias = [string]$address.InterfaceAlias
+                IsDefault      = ($defaultIndexes -contains [int]$address.InterfaceIndex)
+            }
+        })
+        if ($Json) {
+            return ([ordered]@{
+                ExternalIp   = $extIp
+                ExternalIpv6 = $extIpv6
+                City         = $city
+                Region       = $region
+                Country      = $country
+                Org          = $org
+                Gateways     = @($gateways)
+                LocalIpv4    = @($localRows)
+                LocalIpv6    = @($localIpv6List)
+            } | ConvertTo-Json -Depth 4)
+        }
+        if ($localRows.Count -eq 0) {
+            Write-Host '  | Yerel IP      : etkin IPv4 adresi yok' -ForegroundColor Yellow
+        }
+        foreach ($row in $localRows) {
+            $mark = if ($row.IsDefault) { '  (varsayilan)' } else { '' }
+            Write-Host ("  | Yerel IP      : {0}/{1}  {2}{3}" -f $row.IPAddress, $row.PrefixLength, $row.InterfaceAlias, $mark) -ForegroundColor Cyan
+        }
+        if ($localIpv6List.Count -gt 0) {
+            Write-Host ("  | Yerel IPv6    : {0}" -f ($localIpv6List -join ', ')) -ForegroundColor Cyan
+        }
+        if (-not [string]::IsNullOrWhiteSpace($extIp)) {
+            $meta = @($city, $org | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ', '
+            $wanLine = if (-not [string]::IsNullOrWhiteSpace($meta)) { "{0} ({1})" -f $extIp, $meta } else { $extIp }
+            if (-not [string]::IsNullOrWhiteSpace($extIpv6)) { $wanLine += " | IPv6: $extIpv6" }
+            Write-Host ("  | Dis IP (WAN) : {0}" -f $wanLine) -ForegroundColor Green
+        } else {
+            Write-Warning 'Dis IP bilgisi alinamadi.'
+        }
+        return
+    }
     try {
-        $ctxCmd = Get-Command -Name 'Get-ArsenikNetworkContext' -CommandType Function -ErrorAction SilentlyContinue
-        if ($PSBoundParameters.ContainsKey('TimeoutSec') -and $null -ne $ctxCmd -and $ctxCmd.Parameters.ContainsKey('HttpClient') -and (Get-Command -Name 'New-ArsenikHttpClient' -CommandType Function -ErrorAction SilentlyContinue)) {
+        if ($PSBoundParameters.ContainsKey('TimeoutSec') -and $ctxCmd.Parameters.ContainsKey('HttpClient') -and (Get-Command -Name 'New-ArsenikHttpClient' -CommandType Function -ErrorAction SilentlyContinue)) {
             $httpClient = New-ArsenikHttpClient -TimeoutSec $TimeoutSec
             $ctx = Get-ArsenikNetworkContext -HttpClient $httpClient
         } else {
@@ -392,35 +492,110 @@ function global:dpi-durum {
         } | ConvertTo-Json -Depth 3)
     }
 
-    Write-ArsenikSection -Title 'DPI & SANSUR DURUMU' -Accent 'Cyan'
-    Write-ArsenikKV -Key 'GoodbyeDPI Servisi' -Value $status       -ValueColor $(if ($status -eq 'Running') { 'Green' } else { 'Amber' })
-    Write-ArsenikKV -Key 'WinDivert Surucusu' -Value $driverStatus -ValueColor 'Muted'
-    Write-ArsenikKV -Key 'Aktif ISP Profili'  -Value $profileName  -ValueColor 'Cyan'
-    Write-ArsenikSectionEnd
-    Write-Host ''
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title 'DPI & SANSUR DURUMU' -Accent 'Cyan'
+        Write-ArsenikKV -Key 'GoodbyeDPI Servisi' -Value $status       -ValueColor $(if ($status -eq 'Running') { 'Green' } else { 'Amber' })
+        Write-ArsenikKV -Key 'WinDivert Surucusu' -Value $driverStatus -ValueColor 'Muted'
+        Write-ArsenikKV -Key 'Aktif ISP Profili'  -Value $profileName  -ValueColor 'Cyan'
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    } else {
+        Write-Host ''
+        Write-Host '  [DPI & SANSUR DURUMU]' -ForegroundColor White
+        Write-Host ("   * GoodbyeDPI Servisi : {0}" -f $status) -ForegroundColor $(if ($status -eq 'Running') { [ConsoleColor]::Green } else { [ConsoleColor]::Yellow })
+        Write-Host ("   * WinDivert Surucusu : {0}" -f $driverStatus) -ForegroundColor DarkGray
+        Write-Host ("   * Aktif ISP Profili  : {0}" -f $profileName) -ForegroundColor Cyan
+        Write-Host ''
+    }
 }
 
 function global:sansur-tara {
+    [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseOutputTypeCorrectly', '', Justification = 'Returns object array or JSON string depending on -Json switch.')]
+    param(
+        [switch]$Json
+    )
+    $endpoints = [System.Collections.Generic.List[object]]::new()
     if (Get-KaanUtilRoot) {
         if (Import-KaanProfileFunction -Name 'Test-KaanCensorshipStatus') {
-            Write-Host "  [DPI] Filtrelenen uclara baglanti test ediliyor..." -ForegroundColor Cyan
-            Test-KaanCensorshipStatus
+            if (-not $Json) {
+                Write-Host "  [DPI] Filtrelenen uclara baglanti test ediliyor..." -ForegroundColor Cyan
+            }
+            $rawRows = @(Test-KaanCensorshipStatus)
+            if (-not $Json) {
+                return $rawRows
+            }
+            foreach ($r in $rawRows) {
+                if ($null -eq $r) { continue }
+                $rTarget = if ($null -ne $r.PSObject.Properties['Target']) { [string]$r.Target } else { '' }
+                $rHost = if ($null -ne $r.PSObject.Properties['Host']) { [string]$r.Host } else { '' }
+                $rOk = if ($null -ne $r.PSObject.Properties['Accessible']) { [bool]$r.Accessible } else { $false }
+                $endpoints.Add([pscustomobject]@{
+                    Target     = $rTarget
+                    Host       = $rHost
+                    Accessible = $rOk
+                    StatusCode = $null
+                    Method     = 'TLS'
+                })
+            }
+            $blocked = @($endpoints | Where-Object { -not $_.Accessible }).Count
+            return ([ordered]@{
+                TimestampUtc = [DateTime]::UtcNow.ToString('o')
+                TotalCount   = $endpoints.Count
+                BlockedCount = $blocked
+                Endpoints    = @($endpoints)
+            } | ConvertTo-Json -Depth 5)
+        }
+        if ($Json) {
+            return ([ordered]@{
+                TimestampUtc = [DateTime]::UtcNow.ToString('o')
+                TotalCount   = 0
+                BlockedCount = 0
+                Endpoints    = @()
+            } | ConvertTo-Json -Depth 5)
         }
         return
     }
-    Write-Host "  [DPI] Temel erisim testi yapiliyor (Discord, Roblox, ECH)..." -ForegroundColor Cyan
+    if (-not $Json) {
+        Write-Host "  [DPI] Temel erisim testi yapiliyor (Discord, Roblox, ECH)..." -ForegroundColor Cyan
+    }
     $testEndpoints = @(
         @{ Name = 'Discord Web';    Url = 'https://discord.com' },
         @{ Name = 'Roblox API';     Url = 'https://www.roblox.com' },
         @{ Name = 'Cloudflare ECH'; Url = 'https://crypto.cloudflare.com/cdn-cgi/trace' }
     )
     foreach ($ep in $testEndpoints) {
+        $accessible = $false
+        $statusCode = $null
         try {
             $resp = Invoke-WebRequest -Uri $ep.Url -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
-            Write-Host ("  {0,-18} : ERISILEBILIR (HTTP {1})" -f $ep.Name, $resp.StatusCode) -ForegroundColor Green
+            $statusCode = [int]$resp.StatusCode
+            $accessible = $true
+            if (-not $Json) {
+                Write-Host ("  {0,-18} : ERISILEBILIR (HTTP {1})" -f $ep.Name, $statusCode) -ForegroundColor Green
+            }
         } catch {
-            Write-Host ("  {0,-18} : ENGELLENMIS / ZAMAN ASIMI" -f $ep.Name) -ForegroundColor Yellow
+            if (-not $Json) {
+                Write-Host ("  {0,-18} : ENGELLENMIS / ZAMAN ASIMI" -f $ep.Name) -ForegroundColor Yellow
+            }
         }
+        $endpoints.Add([pscustomobject]@{
+            Target     = [string]$ep.Name
+            Host       = [string]$ep.Url
+            Accessible = $accessible
+            StatusCode = $statusCode
+            Method     = 'HTTPS'
+        })
+    }
+    if ($Json) {
+        $blocked = @($endpoints | Where-Object { -not $_.Accessible }).Count
+        return ([ordered]@{
+            TimestampUtc = [DateTime]::UtcNow.ToString('o')
+            TotalCount   = $endpoints.Count
+            BlockedCount = $blocked
+            Endpoints    = @($endpoints)
+        } | ConvertTo-Json -Depth 5)
     }
 }
 
@@ -473,7 +648,7 @@ function global:dpi {
             dpi-durdur -DryRun:$DryRun
         }
         { $_ -in @('tara', 'test', 'scan') } {
-            sansur-tara
+            sansur-tara -Json:$Json
         }
         default {
             dpi-durum -Json:$Json

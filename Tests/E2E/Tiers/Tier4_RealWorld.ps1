@@ -4,6 +4,10 @@
 #  driver auditing, and session self-recovery.
 # ==============================================================================
 
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidGlobalVars', '', Justification = 'Profile/subsystem shares state across lazy-loaded scopes without runtime Get-Variable overhead.')]
+[System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', '', Justification = 'Captured output or E2E test harness state.')]
+param()
+
 $projectRoot = Get-ProjectRoot
 $subsystemsDir = Join-Path $projectRoot 'subsystems'
 $profilePath = Join-Path $projectRoot 'Microsoft.PowerShell_profile.ps1'
