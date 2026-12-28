@@ -409,6 +409,8 @@ function global:myip {
     $mtuVal       = & $getVal $ctx 'MtuBytes' $null
     $ipv6Enabled  = [bool](& $getVal $ctx 'IPv6Enabled' $false)
     $ipv6Address  = [string](& $getVal $ctx 'IPv6Address' '')
+    $cgnatFlag    = [bool](& $getVal $ctx 'CgnatDetected' $false)
+    $cgnatReason  = [string](& $getVal $ctx 'CgnatReason' '')
 
     $locStr = @($city, $region, $country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -ne '--' }) -join ', '
     $wanStr = if (-not [string]::IsNullOrWhiteSpace($externalIpv6)) { "{0} | IPv6: {1}" -f $externalIp, $externalIpv6 } else { $externalIp }
@@ -455,6 +457,9 @@ function global:myip {
         Write-ArsenikKV -Key 'Cloudflare Edge' -Value ("{0} ({1}, {2})" -f $coloIata, $coloCity, $coloCountry) -ValueColor 'Purple'
     }
     Write-ArsenikKV -Key 'Protokol / MTU'   -Value ("{0} $sepDot MTU {1} $sepDot IPv6: {2}" -f $protoStr, $mtuStr, $ipv6Str) -ValueColor 'Text'
+    if ($cgnatFlag) {
+        Write-ArsenikKV -Key 'NAT / CGNAT'  -Value ("TESPIT EDILDI ({0})" -f $cgnatReason) -ValueColor 'Amber'
+    }
     Write-ArsenikSectionEnd
     Write-Host ''
 }

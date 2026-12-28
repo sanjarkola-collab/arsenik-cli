@@ -273,7 +273,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
 
             # Deferred PSReadLine Keybindings, Predictive IntelliSense & Arsenik Night Palette
             if ('Microsoft.PowerShell.PSConsoleReadLine' -as [type]) {
-                Set-PSReadLineOption -EditMode Windows -BellStyle None -HistoryNoDuplicates:$true -MaximumHistoryCount 10000
+                Set-PSReadLineOption -EditMode Windows -BellStyle None -HistoryNoDuplicates:$true -HistorySearchCursorMovesToEnd:$true -MaximumHistoryCount 10000
                 Set-PSReadLineKeyHandler -Key Tab -Function MenuComplete
                 Set-PSReadLineKeyHandler -Chord 'Ctrl+Spacebar' -Function MenuComplete
                 Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
@@ -600,7 +600,7 @@ function global:Invoke-ArsenikLazy {
 $global:ArsenikStubs = @{
     'core'     = @(
         'which', 'touch', 'grep', 'Format-KaanProfileSize', 'venv', 'arsenik-doktor',
-        'profil-bench', 'env-bul', 'git-ozet',
+        'profil-bench', 'env-bul', 'git-ozet', 'zd', 'dosya-hash',
         'gs', 'ga', 'gcommit', 'gp', 'gl', 'gd', 'gb', 'gco', 'gundo',
         'Get-KaanProfileRoot', 'Get-KaanUtilRoot', 'Test-KaanProfileElevated', 'Import-KaanProfileFunction', 'Get-KaanProfileShellFolder'
     )
@@ -632,6 +632,8 @@ function global:arsenik-doktor { if ($MyInvocation.ExpectingInput) { $input | In
 function global:profil-bench { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'profil-bench' $args } else { Invoke-ArsenikLazy 'core' 'profil-bench' $args } }
 function global:env-bul { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'env-bul' $args } else { Invoke-ArsenikLazy 'core' 'env-bul' $args } }
 function global:git-ozet { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'git-ozet' $args } else { Invoke-ArsenikLazy 'core' 'git-ozet' $args } }
+function global:zd { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'zd' $args } else { Invoke-ArsenikLazy 'core' 'zd' $args } }
+function global:dosya-hash { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'dosya-hash' $args } else { Invoke-ArsenikLazy 'core' 'dosya-hash' $args } }
 function global:gs { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'gs' $args } else { Invoke-ArsenikLazy 'core' 'gs' $args } }
 function global:ga { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'ga' $args } else { Invoke-ArsenikLazy 'core' 'ga' $args } }
 function global:gcommit { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'gcommit' $args } else { Invoke-ArsenikLazy 'core' 'gcommit' $args } }
@@ -716,6 +718,7 @@ $script:arsenikAliases = @{
     'su'               = 'admin'
     'profil-saglik'    = 'arsenik-doktor'
     'profil-duzenle'   = 'ep'
+    'sha256'           = 'dosya-hash'
 }
 foreach ($ak in $script:arsenikAliases.Keys) {
     $null = $ExecutionContext.InvokeProvider.Item.Set(('Alias:' + $ak), $script:arsenikAliases[$ak])
@@ -813,7 +816,9 @@ function global:Get-ArsenikGitBranch {
 
 function global:prompt {
     $lastSuccess = $?
-    $lastExit = $global:LASTEXITCODE
+    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+    $lastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
+    if (-not (Test-Path -LiteralPath 'Variable:\global:ArsenikLastHistId')) { $global:ArsenikLastHistId = -1 }
 
     if ($null -eq $global:ArsenikIsAdmin) {
         $global:ArsenikIsAdmin = try {
@@ -905,7 +910,7 @@ function global:prompt {
     if ($env:WT_SESSION -and -not [Console]::IsOutputRedirected -and $ExecutionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem') {
         $oscCwd = "$e]9;9;$loc$e\"
     }
-    $global:LASTEXITCODE = $lastExit
+    if ($hadLastExit) { $global:LASTEXITCODE = $lastExit }
     return "$oscCwd$adminBadge$cCyan$cBold$compactPath$cReset$gitSegment$venvSegment$durSegment $statusChevron "
 }
 

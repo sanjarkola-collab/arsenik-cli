@@ -1055,3 +1055,225 @@ function global:git-ozet {
         Write-Host ("  [GIT] {0} ({1}) | staged={2} modified={3} untracked={4}" -f $repoRoot, $branch, $staged, $modified, $untracked) -ForegroundColor Cyan
     }
 }
+
+function global:zd {
+    <#
+    .SYNOPSIS
+        Dis bagimlilik gerektirmeyen frecency tabanli hizli dizin atlama araci (zoxide ilhamli, -Json destekli).
+    #>
+    [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
+    param(
+        [Parameter(Position = 0)]
+        [string]$Query = '',
+        [Alias('Add')]
+        [string]$AddPath = '',
+        [switch]$List,
+        [switch]$Prune,
+        [switch]$Json,
+        [string]$StorePath = ''
+    )
+
+    $dbFile = if (-not [string]::IsNullOrWhiteSpace($StorePath)) {
+        $StorePath.Trim()
+    } else {
+        $baseDir = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
+        Join-Path $baseDir 'ArsenikCLI\dir-frecency.json'
+    }
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    if ([System.IO.File]::Exists($dbFile)) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($dbFile, [System.Text.Encoding]::UTF8)
+            if (-not [string]::IsNullOrWhiteSpace($raw)) {
+                $parsed = $raw | ConvertFrom-Json -ErrorAction Stop
+                foreach ($row in @($parsed)) {
+                    if ($null -ne $row -and $null -ne $row.PSObject.Properties['Path'] -and -not [string]::IsNullOrWhiteSpace([string]$row.Path)) {
+                        $sc = if ($null -ne $row.PSObject.Properties['Score']) { [double]$row.Score } else { 1.0 }
+                        $lu = if ($null -ne $row.PSObject.Properties['LastUtc'] -and -not [string]::IsNullOrWhiteSpace([string]$row.LastUtc)) { [string]$row.LastUtc } else { [DateTime]::UtcNow.ToString('o') }
+                        $entries.Add([pscustomobject]@{ Path = [string]$row.Path; Score = $sc; LastUtc = $lu })
+                    }
+                }
+            }
+        } catch { $null = $_ }
+    }
+
+    $saveDb = {
+        $dbDir = Split-Path -Parent $dbFile
+        if ($dbDir -and -not [System.IO.Directory]::Exists($dbDir)) { $null = New-Item -ItemType Directory -Path $dbDir -Force }
+        $jsonText = ConvertTo-Json -InputObject @($entries.ToArray()) -Depth 4
+        [System.IO.File]::WriteAllText($dbFile, $jsonText, [System.Text.UTF8Encoding]::new($false))
+    }
+
+    $nowUtc = [DateTime]::UtcNow
+    $calcRank = {
+        param($Entry)
+        $ageHours = 24.0
+        $dto = [DateTimeOffset]::MinValue
+        if ([DateTimeOffset]::TryParse([string]$Entry.LastUtc, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$dto)) {
+            $ageHours = [math]::Max(0.0, ($nowUtc - $dto.UtcDateTime).TotalHours)
+        }
+        $weight = if ($ageHours -lt 1.0) { 4.0 } elseif ($ageHours -lt 24.0) { 2.0 } elseif ($ageHours -lt 168.0) { 1.0 } else { 0.5 }
+        return [math]::Round([double]$Entry.Score * $weight, 3)
+    }
+
+    if ($Prune) {
+        $kept = [System.Collections.Generic.List[object]]::new()
+        $removed = 0
+        foreach ($e in $entries) {
+            if ([System.IO.Directory]::Exists($e.Path)) { $kept.Add($e) } else { $removed++ }
+        }
+        $entries = $kept
+        & $saveDb
+        if ($Json) { return ([ordered]@{ StorePath = $dbFile; Removed = $removed; Remaining = $entries.Count } | ConvertTo-Json -Depth 3) }
+        Write-Host ("  [OK] Olmus kayit temizlendi: {0} | Kalan: {1}" -f $removed, $entries.Count) -ForegroundColor Green
+        return
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($AddPath)) {
+        $fullAdd = try { (Resolve-Path -LiteralPath $AddPath -ErrorAction Stop).ProviderPath } catch { $AddPath }
+        if (-not [System.IO.Directory]::Exists($fullAdd)) {
+            if ($Json) { return ([ordered]@{ Added = $false; Path = $fullAdd; Error = 'Dizin bulunamadi' } | ConvertTo-Json -Depth 3) }
+            Write-Warning "Dizin bulunamadi: $fullAdd"
+            return
+        }
+        $found = $null
+        foreach ($e in $entries) {
+            if ($e.Path.Equals($fullAdd, [StringComparison]::OrdinalIgnoreCase)) { $found = $e; break }
+        }
+        if ($found) {
+            $found.Score = [math]::Round([double]$found.Score + 1.0, 2)
+            $found.LastUtc = $nowUtc.ToString('o')
+        } else {
+            $entries.Add([pscustomobject]@{ Path = $fullAdd; Score = 1.0; LastUtc = $nowUtc.ToString('o') })
+        }
+        & $saveDb
+        if ($Json) { return ([ordered]@{ Added = $true; Path = $fullAdd; Count = $entries.Count } | ConvertTo-Json -Depth 3) }
+        Write-Host ("  [OK] Dizin frecency listesine islendi: {0}" -f $fullAdd) -ForegroundColor Green
+        return
+    }
+
+    $ranked = @(@(foreach ($e in $entries) {
+        [pscustomobject]@{
+            Path    = $e.Path
+            Score   = $e.Score
+            Rank    = (& $calcRank $e)
+            LastUtc = $e.LastUtc
+            Exists  = [System.IO.Directory]::Exists($e.Path)
+        }
+    }) | Sort-Object -Property @{ Expression = { $_.Rank }; Descending = $true }, @{ Expression = { $_.Path }; Descending = $false })
+
+    if ($List -or [string]::IsNullOrWhiteSpace($Query)) {
+        if ($Json) { return ([ordered]@{ StorePath = $dbFile; Count = $ranked.Count; Entries = @($ranked) } | ConvertTo-Json -Depth 4) }
+        if ($ranked.Count -eq 0) {
+            Write-Host '  [i] Kayitli dizin yok. Eklemek icin: zd -AddPath <dizin>' -ForegroundColor DarkGray
+            return
+        }
+        $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+        if ($useUi) {
+            Write-ArsenikSection -Title 'HIZLI DIZINLER (FRECENCY)' -Accent 'Cyan'
+            foreach ($r in ($ranked | Select-Object -First 15)) {
+                $col = if ($r.Exists) { 'Text' } else { 'Red' }
+                Write-ArsenikKV -Key ("{0,5:N1}" -f $r.Rank) -Value $r.Path -ValueColor $col
+            }
+            Write-ArsenikSectionEnd
+            Write-Host ''
+        } else {
+            foreach ($r in ($ranked | Select-Object -First 15)) {
+                Write-Host ("  {0,5:N1}  {1}" -f $r.Rank, $r.Path)
+            }
+        }
+        return
+    }
+
+    $q = $Query.Trim().ToLowerInvariant()
+    $leafMatches = @($ranked | Where-Object {
+        $_.Exists -and ([System.IO.Path]::GetFileName($_.Path.TrimEnd('\', '/'))).ToLowerInvariant().Contains($q)
+    })
+    $target = if ($leafMatches.Count -gt 0) {
+        $leafMatches[0]
+    } else {
+        @($ranked | Where-Object { $_.Exists -and $_.Path.ToLowerInvariant().Contains($q) }) | Select-Object -First 1
+    }
+
+    if (-not $target) {
+        if ([System.IO.Directory]::Exists($Query)) {
+            $fullDirect = (Resolve-Path -LiteralPath $Query).ProviderPath
+            Set-Location -LiteralPath $fullDirect
+            if ($Json) { return ([ordered]@{ Jumped = $true; Path = $fullDirect; Query = $Query } | ConvertTo-Json -Depth 3) }
+            return
+        }
+        if ($Json) { return ([ordered]@{ Jumped = $false; Path = $null; Query = $Query } | ConvertTo-Json -Depth 3) }
+        Write-Host ("  [!] Eslesen dizin bulunamadi: '{0}'" -f $Query) -ForegroundColor Yellow
+        return
+    }
+
+    foreach ($e in $entries) {
+        if ($e.Path.Equals($target.Path, [StringComparison]::OrdinalIgnoreCase)) {
+            $e.Score = [math]::Round([double]$e.Score + 1.0, 2)
+            $e.LastUtc = $nowUtc.ToString('o')
+            break
+        }
+    }
+    & $saveDb
+    Set-Location -LiteralPath $target.Path
+    if ($Json) { return ([ordered]@{ Jumped = $true; Path = $target.Path; Query = $Query; Rank = $target.Rank } | ConvertTo-Json -Depth 3) }
+}
+
+function global:dosya-hash {
+    <#
+    .SYNOPSIS
+        Dosya ozet (SHA256/SHA512/SHA384/SHA1/MD5) hesaplar ve istege bagli beklenen ozetle dogrular (-Json destekli).
+    #>
+    [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string]$Path,
+        [ValidateSet('SHA256', 'SHA512', 'SHA384', 'SHA1', 'MD5')]
+        [string]$Algorithm = 'SHA256',
+        [string]$Expected = '',
+        [switch]$Json
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        if ($Json) { return ([ordered]@{ Exists = $false; Path = $Path; Algorithm = $Algorithm; Hash = $null; Matched = $false } | ConvertTo-Json -Depth 3) }
+        Write-Warning "Dosya bulunamadi: $Path"
+        return
+    }
+
+    $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm $Algorithm -ErrorAction Stop).Hash.ToUpperInvariant()
+    $expClean = if (-not [string]::IsNullOrWhiteSpace($Expected)) { ($Expected.Trim() -replace '[^0-9A-Fa-f]', '').ToUpperInvariant() } else { '' }
+    $matched = if (-not [string]::IsNullOrWhiteSpace($expClean)) { $h.Equals($expClean, [StringComparison]::OrdinalIgnoreCase) } else { $null }
+
+    if ($Json) {
+        return ([ordered]@{
+            Exists    = $true
+            Path      = $fi.FullName
+            Algorithm = $Algorithm
+            Hash      = $h
+            SizeBytes = [int64]$fi.Length
+            Expected  = if ($expClean) { $expClean } else { $null }
+            Matched   = $matched
+        } | ConvertTo-Json -Depth 3)
+    }
+
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title ("DOSYA OZET ($Algorithm)") -Accent 'Cyan'
+        Write-ArsenikKV -Key 'Dosya' -Value $fi.FullName -ValueColor 'Muted'
+        Write-ArsenikKV -Key 'Boyut' -Value ("{0:N0} bayt" -f $fi.Length) -ValueColor 'Text'
+        Write-ArsenikKV -Key $Algorithm -Value $h -ValueColor 'Cyan'
+        if ($null -ne $matched) {
+            Write-ArsenikKV -Key 'Dogrulama' -Value $(if ($matched) { 'ESLESIYOR [OK]' } else { 'UYUSMUYOR [!]' }) -ValueColor $(if ($matched) { 'Green' } else { 'Red' })
+        }
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    } else {
+        Write-Host ("  {0}  {1}" -f $h, $fi.Name) -ForegroundColor Cyan
+        if ($null -ne $matched) {
+            Write-Host ("  Dogrulama: {0}" -f $(if ($matched) { 'ESLESIYOR' } else { 'UYUSMUYOR' })) -ForegroundColor $(if ($matched) { 'Green' } else { 'Red' })
+        }
+    }
+}

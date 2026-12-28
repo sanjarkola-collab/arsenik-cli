@@ -379,6 +379,37 @@ Record-TestResult -TestId "ADV-GIT-02" `
     -Passed $gitStateOk `
     -Details $gitStateMsg
 
+# ----------------------------------------------------------------------
+# 10. ADVERSARIAL STRESS: STRICTMODE PROMPT SAFETY ON FRESH SHELL
+# ----------------------------------------------------------------------
+$strictPromptOk = $true
+$strictPromptMsg = 'prompt executes cleanly under StrictMode Latest without global LASTEXITCODE'
+try {
+    $psExe = (Get-Process -Id $PID).Path
+    $cmdText = @"
+Set-StrictMode -Version Latest
+. '$($loaderProfile -replace "'", "''")'
+Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue
+`$out = prompt
+if ([string]::IsNullOrWhiteSpace(`$out)) { exit 2 }
+exit 0
+"@
+    $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmdText))
+    $null = & $psExe -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $enc 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $strictPromptOk = $false
+        $strictPromptMsg = "Fresh StrictMode prompt exited with code $LASTEXITCODE"
+    }
+} catch {
+    $strictPromptOk = $false
+    $strictPromptMsg = $_.Exception.Message
+}
+Record-TestResult -TestId "ADV-STRICT-01" `
+    -Description "StrictMode Latest Prompt Safety Without Global LASTEXITCODE" `
+    -Category "Fault Tolerance" `
+    -Passed $strictPromptOk `
+    -Details $strictPromptMsg
+
 $passedCount = @($results | Where-Object Status -eq 'PASS').Count
 $failedCount = @($results | Where-Object Status -eq 'FAIL').Count
 

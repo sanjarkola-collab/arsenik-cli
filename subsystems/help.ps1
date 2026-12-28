@@ -58,8 +58,8 @@ function global:yardim {
 
     if ($showAg) {
         [void]$sb.AppendLine("`n  $($t.Cyan)$($t.Bold)AG$($t.Reset)")
-        & $addRow 'hiz-capraz'       '5 motorlu test (-SpeedProfile|-Quick|-History -Json)' $t.Cyan
-        & $addRow 'hiz-profil'       'Hazir profil: Oyun|Yayin|Toplanti|Hizli|Tam (-Json)' $t.Cyan
+        & $addRow 'hiz-capraz'       '5 motorlu test (-Profil|-Quick|-History -Json)' $t.Cyan
+        & $addRow 'hiz-profil'       'Hazir profil: -List | Oyun|Yayin|Toplanti|Tam' $t.Cyan
         & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (-Json | yedek: librespeed)' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan
         & $addRow 'pingzero'         'Oyun sunuculari canli ping, P95 ve jitter (-Json)' $t.Cyan
@@ -76,6 +76,7 @@ function global:yardim {
         & $addRow 'arsenik-doktor'   'Profil sagligi ve CLI envanteri (-Json)' $t.Purple
         & $addRow 'profil-bench'     'Profil soguk acilis SLA olcumu (-Json)' $t.Purple
         & $addRow 'env-bul'          'Ortam/PATH denetimi (-PathOnly|-DeadOnly|-Json)' $t.Purple
+        & $addRow 'zd / dosya-hash'  'Frecency dizin atla (-Add|-List) | SHA256 (sha256)' $t.Purple
         & $addRow 'arsenik-eklenti'  'Yerel eklentiler: list|validate|reload (-Json)' $t.Purple
         & $addRow 'll / la / tree'   'Modern eza dosya listesi ve agac gorunumu' $t.Purple
         & $addRow 'view / mkcd / fz' 'bat goruntule | klasor ac+gir | fzf hizli atla' $t.Purple

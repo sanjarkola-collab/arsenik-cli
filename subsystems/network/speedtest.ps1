@@ -1180,6 +1180,8 @@ function global:Get-ArsenikNetworkContext {
         IPv6Enabled   = $false
         IPv6Address   = $null
         MtuBytes      = $null
+        CgnatDetected = $false
+        CgnatReason   = ''
     }
 
     # 1. Local adapter (default-route physical preferred), IPv4/IPv6/CIDR/MTU, Gateways, System DNS, Proxy & DoH
@@ -1740,6 +1742,17 @@ function global:Get-ArsenikNetworkContext {
         $ctx.DnsProvider = 'Quad9'
     } elseif ([regex]::IsMatch($dnsTxtFinal, 'adguard|94\.140\.14\.|94\.140\.15\.|2a10:50c0:', $dnsRxOpts)) {
         $ctx.DnsProvider = 'AdGuard'
+    }
+    # RFC 6598 CGNAT detection (100.64.0.0/10 on local IP or default gateway)
+    $cgnatRx = '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?:/|$|\s)'
+    $cgnatCandidates = @($ctx.LocalIp, $ctx.Gateway) + @($ctx.AllLocalIps) + @($ctx.AllGateways)
+    foreach ($cand in $cgnatCandidates) {
+        $candStr = [string]$cand
+        if (-not [string]::IsNullOrWhiteSpace($candStr) -and $candStr -ne '--' -and [regex]::IsMatch($candStr, $cgnatRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
+            $ctx.CgnatDetected = $true
+            $ctx.CgnatReason = 'RFC 6598 100.64.0.0/10 (CGNAT)'
+            break
+        }
     }
     return [pscustomobject]$ctx
 }
@@ -2349,6 +2362,7 @@ function global:Show-ArsenikSpeedHistory {
         [int]$Last = 10,
         [string]$HistoryPath,
         [string]$CsvExportPath,
+        [string]$ProfileFilter = '',
         [switch]$Json
     )
 
@@ -2365,9 +2379,11 @@ function global:Show-ArsenikSpeedHistory {
             return ([ordered]@{
                 Count             = 0
                 HistoryPath       = $histFile
+                ProfileFilter     = if ($ProfileFilter -and $ProfileFilter -ne 'Default') { $ProfileFilter } else { $null }
                 Download          = $null
                 Upload            = $null
                 Ping              = $null
+                TrendDelta        = $null
                 GradeDistribution = $gradeCounts
                 Records           = @()
             } | ConvertTo-Json -Depth 5)
@@ -2377,12 +2393,24 @@ function global:Show-ArsenikSpeedHistory {
     }
 
     $lines = [System.IO.File]::ReadAllLines($histFile) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    $records = [System.Collections.Generic.List[PSCustomObject]]::new()
-    foreach ($ln in ($lines | Select-Object -Last $Last)) {
+    $allParsed = [System.Collections.Generic.List[PSCustomObject]]::new()
+    $useProfFilter = (-not [string]::IsNullOrWhiteSpace($ProfileFilter) -and $ProfileFilter -ne 'Default')
+    foreach ($ln in $lines) {
         try {
             $obj = $ln | ConvertFrom-Json -ErrorAction Stop
-            if ($obj) { $records.Add($obj) }
+            if ($obj) {
+                if ($useProfFilter) {
+                    $mProp = $obj.PSObject.Properties['Mode']
+                    $mVal = if ($null -ne $mProp) { [string]$mProp.Value } else { '' }
+                    if (-not $mVal.Equals($ProfileFilter, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                }
+                $allParsed.Add($obj)
+            }
         } catch { $null = $_ }
+    }
+    $records = [System.Collections.Generic.List[PSCustomObject]]::new()
+    foreach ($recItem in ($allParsed | Select-Object -Last $Last)) {
+        $records.Add($recItem)
     }
 
     if ($records.Count -eq 0) {
@@ -2390,9 +2418,11 @@ function global:Show-ArsenikSpeedHistory {
             return ([ordered]@{
                 Count             = 0
                 HistoryPath       = $histFile
+                ProfileFilter     = if ($useProfFilter) { $ProfileFilter } else { $null }
                 Download          = $null
                 Upload            = $null
                 Ping              = $null
+                TrendDelta        = $null
                 GradeDistribution = $gradeCounts
                 Records           = @()
             } | ConvertTo-Json -Depth 5)
@@ -2453,12 +2483,27 @@ function global:Show-ArsenikSpeedHistory {
             $s = $pingVals | Measure-Object -Minimum -Average -Maximum
             [ordered]@{ Min = [math]::Round($s.Minimum, 2); Avg = [math]::Round($s.Average, 2); Max = [math]::Round($s.Maximum, 2); P95 = [math]::Round((Get-KaanProfilePercentile -Values $pingVals.ToArray() -Percentile 0.95), 2) }
         } else { $null }
+        $trendDelta = $null
+        if ($records.Count -ge 2) {
+            $lastRec = $records[$records.Count - 1]
+            $prevRec = $records[$records.Count - 2]
+            $lDl = & $getProp $lastRec 'DownloadMbps'
+            $pDl = & $getProp $prevRec 'DownloadMbps'
+            $lP  = & $getProp $lastRec 'PingMs'
+            $pP  = & $getProp $prevRec 'PingMs'
+            $trendDelta = [ordered]@{
+                DownloadDeltaMbps = if ($null -ne $lDl -and $null -ne $pDl) { [math]::Round(([double]$lDl - [double]$pDl), 2) } else { $null }
+                PingDeltaMs       = if ($null -ne $lP -and $null -ne $pP) { [math]::Round(([double]$lP - [double]$pP), 2) } else { $null }
+            }
+        }
         return ([ordered]@{
             Count             = $records.Count
             HistoryPath       = $histFile
+            ProfileFilter     = if ($useProfFilter) { $ProfileFilter } else { $null }
             Download          = $dlSummary
             Upload            = $ulSummary
             Ping              = $pingSummary
+            TrendDelta        = $trendDelta
             GradeDistribution = $gradeCounts
             Records           = @($records.ToArray())
         } | ConvertTo-Json -Depth 6)
@@ -2573,7 +2618,7 @@ function global:hiz-capraz {
     }
 
     if ($History) {
-        return (Show-ArsenikSpeedHistory -Last $HistoryCount -CsvExportPath $ExportPath -Json:$Json)
+        return (Show-ArsenikSpeedHistory -Last $HistoryCount -CsvExportPath $ExportPath -ProfileFilter $SpeedProfile -Json:$Json)
     }
 
     $profWaveform = $false
@@ -2915,9 +2960,9 @@ function global:hiz-capraz {
         $spreadPct = [math]::Round((([double]$dlMinMax.Maximum - [double]$dlMinMax.Minimum) / [double]$consensusDl) * 100.0, 1)
     }
 
-    # History comparison & append (both Full and Quick runs)
+    # History comparison & append (Full, Quick, and all named SpeedProfile runs)
     $prevComparisonText = $null
-    if ($runAll -or $Quick) {
+    if ($runAll -or $Quick -or $SpeedProfile -ne 'Default') {
         $getHistProp = {
             param($Obj, [string]$Name)
             if ($null -eq $Obj) { return $null }
@@ -3160,9 +3205,32 @@ function global:hiz-capraz {
         Write-Host ''
     }
 
+    $profileEval = if ($SpeedProfile -ne 'Default') {
+        Get-ArsenikSpeedProfileVerdict -SpeedProfile $SpeedProfile -Waveform $waveformResult -Ookla $ooklaResult -Cloudflare $cfResult -LibreSpeed $libreResult -FastCom $fastResult -PingZero $pingResult -ConsensusDl $consensusDl -ConsensusUl $consensusUl
+    } else { $null }
+
+    if ($null -ne $profileEval -and -not $runAll -and -not $Quick) {
+        Write-ArsenikSection -Title ("PROFIL DEGERLENDIRME ({0})" -f $SpeedProfile) -Accent 'Purple'
+        $pLvl = switch ($profileEval.Status) { 'PASS' { 'OK' } 'WARN' { 'Warn' } 'FAIL' { 'Err' } default { 'Info' } }
+        Write-ArsenikKV -Key 'Durum / Skor' -Value ("{0} ({1}/100)" -f (Format-ArsenikBadge -Text $profileEval.Status -Level $pLvl), $profileEval.Score) -ValueColor 'Text'
+        foreach ($chk in @($profileEval.Checks)) {
+            $cLvl = if ($chk.Passed) { 'OK' } else { 'Warn' }
+            Write-ArsenikKV -Key $chk.Metric -Value ("{0} {1} (Hedef: {2})" -f (Format-ArsenikBadge -Text $(if ($chk.Passed) { 'OK' } else { 'UYARI' }) -Level $cLvl), $chk.Actual, $chk.Target) -ValueColor 'Text'
+        }
+        if ($prevComparisonText) {
+            Write-ArsenikKV -Key 'Onceki Olcum' -Value $prevComparisonText -ValueColor 'Muted'
+        }
+        if (-not [string]::IsNullOrWhiteSpace($profileEval.Recommendation)) {
+            Write-ArsenikKV -Key 'Oneri' -Value $profileEval.Recommendation -ValueColor 'Cyan'
+        }
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    }
+
     $outObj = [pscustomobject]@{
-        SpeedProfile   = $SpeedProfile
-        NetworkContext = $netCtx
+        SpeedProfile      = $SpeedProfile
+        ProfileEvaluation = $profileEval
+        NetworkContext    = $netCtx
         CooldownSec    = $CooldownSec
         ConsensusDl    = $consensusDl
         ConsensusUl    = $consensusUl
@@ -3193,21 +3261,197 @@ function global:hiz-capraz {
     }
 }
 
+function global:Get-ArsenikSpeedProfileCatalog {
+    <#
+    .SYNOPSIS
+        Hazir hiz testi profillerinin (Oyun, Yayin, Toplanti, Hizli, Tam, Bufferbloat) metadatasini ve SLA hedeflerini dondurur.
+    #>
+    [CmdletBinding()]
+    param()
+
+    return @(
+        [pscustomobject]@{
+            Name             = 'Oyun'
+            Summary          = 'Rekabetci oyun gecikmesi ve yuk altinda bufferbloat profili'
+            Engines          = @('Waveform', 'PingZero')
+            DefaultCooldownSec = 2
+            TargetSla        = 'Ping < 35 ms, P95 < 50 ms, Jitter <= 5 ms, Bufferbloat <= B'
+        }
+        [pscustomobject]@{
+            Name             = 'Yayin'
+            Summary          = '4K/8K akis, Netflix OCA throttling ve ham indirme kapasitesi profili'
+            Engines          = @('Cloudflare', 'FastCom', 'Ookla')
+            DefaultCooldownSec = 4
+            TargetSla        = 'Netflix >= %75, Indirme >= 50 Mbps, Yukleme >= 15 Mbps'
+        }
+        [pscustomobject]@{
+            Name             = 'Toplanti'
+            Summary          = 'Goruntulu toplanti, VoIP jitter ve yukleme kararlıligi profili'
+            Engines          = @('Waveform', 'Cloudflare', 'PingZero')
+            DefaultCooldownSec = 2
+            TargetSla        = 'Bufferbloat <= B, Jitter <= 10 ms, Yukleme >= 10 Mbps'
+        }
+        [pscustomobject]@{
+            Name             = 'Hizli'
+            Summary          = 'Kisa sureli Cloudflare + Waveform + PingZero(5) ozet kontrolu'
+            Engines          = @('Cloudflare', 'Waveform', 'PingZero')
+            DefaultCooldownSec = 1
+            TargetSla        = 'Indirme >= 25 Mbps, Bufferbloat <= C'
+        }
+        [pscustomobject]@{
+            Name             = 'Bufferbloat'
+            Summary          = 'Sadece Waveform metodolojisiyle yuk altinda gecikme analizi'
+            Engines          = @('Waveform')
+            DefaultCooldownSec = 0
+            TargetSla        = 'Waveform Notu A+/A/B'
+        }
+        [pscustomobject]@{
+            Name             = 'Tam'
+            Summary          = '5 motor + LibreSpeed CLI dahil tam capraz dogrulama testi'
+            Engines          = @('Waveform', 'Ookla', 'Cloudflare', 'LibreSpeed', 'FastCom', 'PingZero')
+            DefaultCooldownSec = 4
+            TargetSla        = 'Konsensus dogrulamasi ve Bufferbloat <= B'
+        }
+    )
+}
+
+function global:Get-ArsenikSpeedProfileVerdict {
+    <#
+    .SYNOPSIS
+        Olcum sonuclarini secilen SpeedProfile SLA hedeflerine gore deterministik olarak degerlendirir (ag cagrisi yapmaz).
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$SpeedProfile = 'Default',
+        $Waveform = $null,
+        $Ookla = $null,
+        $Cloudflare = $null,
+        $LibreSpeed = $null,
+        $FastCom = $null,
+        $PingZero = $null,
+        $ConsensusDl = $null,
+        $ConsensusUl = $null
+    )
+
+    $null = $LibreSpeed
+    $getP = {
+        param($Obj, [string]$Name)
+        if ($null -eq $Obj) { return $null }
+        $pr = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $pr) { return $pr.Value }
+        return $null
+    }
+
+    $wfGrade = [string](& $getP $Waveform 'OfficialGrade')
+    if ([string]::IsNullOrWhiteSpace($wfGrade) -or $wfGrade -eq 'Olculemedi') { $wfGrade = [string](& $getP $Waveform 'Grade') }
+    $gradeRank = switch ($wfGrade) { 'A+' { 5 } 'A' { 4 } 'B' { 3 } 'C' { 2 } 'D' { 1 } 'F' { 0 } default { -1 } }
+
+    $pingVal = & $getP $PingZero 'BestAvgMs'
+    $p95Val  = & $getP $PingZero 'BestP95Ms'
+    $jitVal  = & $getP $PingZero 'JitterMs'
+    if ($null -eq $jitVal) { $jitVal = & $getP $Cloudflare 'JitterMs' }
+    if ($null -eq $jitVal) { $jitVal = & $getP $Ookla 'JitterMs' }
+    $fastPct = & $getP $FastCom 'ThrottlePct'
+    $dlVal   = if ($null -ne $ConsensusDl) { [double]$ConsensusDl } elseif ($null -ne (& $getP $Ookla 'DownloadMbps')) { [double](& $getP $Ookla 'DownloadMbps') } elseif ($null -ne (& $getP $Cloudflare 'DownloadMbps')) { [double](& $getP $Cloudflare 'DownloadMbps') } else { $null }
+    $ulVal   = if ($null -ne $ConsensusUl) { [double]$ConsensusUl } elseif ($null -ne (& $getP $Ookla 'UploadMbps')) { [double](& $getP $Ookla 'UploadMbps') } elseif ($null -ne (& $getP $Cloudflare 'UploadMbps')) { [double](& $getP $Cloudflare 'UploadMbps') } else { $null }
+
+    $checks = [System.Collections.Generic.List[object]]::new()
+    switch ($SpeedProfile) {
+        'Oyun' {
+            if ($null -ne $pingVal) { $checks.Add([pscustomobject]@{ Metric = 'Oyun Ping'; Actual = ("{0} ms" -f $pingVal); Target = '< 35 ms'; Passed = ([double]$pingVal -lt 35.0) }) }
+            if ($null -ne $p95Val)  { $checks.Add([pscustomobject]@{ Metric = 'P95 Gecikme'; Actual = ("{0} ms" -f $p95Val); Target = '< 50 ms'; Passed = ([double]$p95Val -lt 50.0) }) }
+            if ($null -ne $jitVal)  { $checks.Add([pscustomobject]@{ Metric = 'Jitter'; Actual = ("{0} ms" -f $jitVal); Target = '<= 5 ms'; Passed = ([double]$jitVal -le 5.0) }) }
+            if ($gradeRank -ge 0)   { $checks.Add([pscustomobject]@{ Metric = 'Bufferbloat'; Actual = $wfGrade; Target = 'A+/A/B'; Passed = ($gradeRank -ge 3) }) }
+        }
+        'Yayin' {
+            if ($null -ne $fastPct) { $checks.Add([pscustomobject]@{ Metric = 'Netflix Orani'; Actual = ("%{0}" -f $fastPct); Target = '>= %75'; Passed = ([double]$fastPct -ge 75.0) }) }
+            if ($null -ne $dlVal)   { $checks.Add([pscustomobject]@{ Metric = 'Indirme Hizi'; Actual = ("{0} Mbps" -f $dlVal); Target = '>= 50 Mbps'; Passed = ([double]$dlVal -ge 50.0) }) }
+            if ($null -ne $ulVal)   { $checks.Add([pscustomobject]@{ Metric = 'Yukleme Hizi'; Actual = ("{0} Mbps" -f $ulVal); Target = '>= 15 Mbps'; Passed = ([double]$ulVal -ge 15.0) }) }
+        }
+        'Toplanti' {
+            if ($gradeRank -ge 0)   { $checks.Add([pscustomobject]@{ Metric = 'Bufferbloat'; Actual = $wfGrade; Target = 'A+/A/B'; Passed = ($gradeRank -ge 3) }) }
+            if ($null -ne $jitVal)  { $checks.Add([pscustomobject]@{ Metric = 'Jitter'; Actual = ("{0} ms" -f $jitVal); Target = '<= 10 ms'; Passed = ([double]$jitVal -le 10.0) }) }
+            if ($null -ne $ulVal)   { $checks.Add([pscustomobject]@{ Metric = 'Yukleme Hizi'; Actual = ("{0} Mbps" -f $ulVal); Target = '>= 10 Mbps'; Passed = ([double]$ulVal -ge 10.0) }) }
+        }
+        'Bufferbloat' {
+            if ($gradeRank -ge 0)   { $checks.Add([pscustomobject]@{ Metric = 'Bufferbloat'; Actual = $wfGrade; Target = 'A+/A/B'; Passed = ($gradeRank -ge 3) }) }
+        }
+        default {
+            if ($null -ne $dlVal)   { $checks.Add([pscustomobject]@{ Metric = 'Indirme Hizi'; Actual = ("{0} Mbps" -f $dlVal); Target = '>= 25 Mbps'; Passed = ([double]$dlVal -ge 25.0) }) }
+            if ($gradeRank -ge 0)   { $checks.Add([pscustomobject]@{ Metric = 'Bufferbloat'; Actual = $wfGrade; Target = 'A+/A/B/C'; Passed = ($gradeRank -ge 2) }) }
+        }
+    }
+
+    $total = $checks.Count
+    $passed = @($checks | Where-Object { $_.Passed }).Count
+    $score = if ($total -gt 0) { [int][math]::Round(($passed / [double]$total) * 100.0) } else { 0 }
+    $status = if ($total -eq 0) {
+        'INFO'
+    } elseif ($passed -eq $total) {
+        'PASS'
+    } elseif ($passed -eq 0 -or ($gradeRank -eq 0) -or ($null -ne $pingVal -and [double]$pingVal -ge 85.0)) {
+        'FAIL'
+    } else {
+        'WARN'
+    }
+
+    $rec = if ($status -eq 'PASS') {
+        'Hat secilen profil icin hedef SLA degerlerini karsiliyor.'
+    } elseif ($gradeRank -ge 0 -and $gradeRank -le 1) {
+        "Yuk altinda yuksek gecikme ($wfGrade): Router'da SQM/CAKE/QoS etkinlestirin ve kablo baglantisi tercih edin."
+    } elseif ($SpeedProfile -eq 'Yayin' -and $null -ne $fastPct -and [double]$fastPct -lt 75.0) {
+        "Netflix/CDN peering farki (%$fastPct): Farkli DNS veya VPN/ISP peering kontrolu yapin."
+    } elseif ($status -eq 'INFO') {
+        'Yeterli olcum verisi toplanamadi; baglantiyi kontrol edip testi tekrarlayin.'
+    } else {
+        'Bazi hedefler sinirda kaldi; Ethernet kablosu ve arka plan indirme kontrolu onerilir.'
+    }
+
+    return [pscustomobject]@{
+        Profile        = $SpeedProfile
+        Status         = $status
+        Score          = $score
+        PassedCount    = $passed
+        TotalChecks    = $total
+        Checks         = @($checks.ToArray())
+        Recommendation = $rec
+    }
+}
+
 function global:hiz-profil {
     <#
     .SYNOPSIS
-        Hazir hiz testi profillerini calistirir: Oyun, Yayin, Toplanti, Hizli, Tam, Bufferbloat.
+        Hazir hiz testi profillerini listeler veya calistirir: Oyun, Yayin, Toplanti, Hizli, Tam, Bufferbloat.
     #>
     [CmdletBinding()]
     param(
         [Parameter(Position = 0)]
         [ValidateSet('Oyun', 'Yayin', 'Toplanti', 'Hizli', 'Tam', 'Bufferbloat', 'Default')]
         [string]$Profil = 'Oyun',
+        [switch]$List,
         [switch]$Json,
         [ValidateRange(0, 30)]
         [int]$CooldownSec = 2,
         [string]$ExportPath
     )
+    if ($List) {
+        $catalog = @(Get-ArsenikSpeedProfileCatalog)
+        if ($Json) { return ($catalog | ConvertTo-Json -Depth 4) }
+        $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+        if ($useUi) {
+            Write-ArsenikSection -Title 'HIZ TESTI PROFILLERI (hiz-profil <ad>)' -Accent 'Cyan'
+            foreach ($p in $catalog) {
+                Write-ArsenikKV -Key $p.Name -Value ("{0} | SLA: {1}" -f ($p.Engines -join '+'), $p.TargetSla) -ValueColor 'Text'
+            }
+            Write-ArsenikSectionEnd
+            Write-Host ''
+        } else {
+            foreach ($p in $catalog) {
+                Write-Host ("  {0,-12} {1} | SLA: {2}" -f $p.Name, ($p.Engines -join '+'), $p.TargetSla)
+            }
+        }
+        return
+    }
     return (hiz-capraz -SpeedProfile $Profil -Json:$Json -CooldownSec $CooldownSec -ExportPath $ExportPath)
 }
 

@@ -2338,3 +2338,81 @@ Describe 'Feature 30: Speedtest v3.5 Profiles & Modern Profile Utilities' -Tier 
         Assert-Match -Actual $result.StdOut -Pattern 'GIT_BENCH_OK:True'
     }
 }
+
+# Feature 31: Speedtest v3.6 Profile Catalog/Verdict, zd & dosya-hash
+Describe 'Feature 31: Speedtest v3.6 Profiles, zd & dosya-hash' -Tier 1 -Feature 'Speedtest-V36-And-Core' {
+    It 'F31.1: hiz-profil -List -Json returns all 6 profiles with Engines and TargetSla' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $catRaw = hiz-profil -List -Json
+            $catParsed = $catRaw | ConvertFrom-Json
+            $cat = @($catParsed | ForEach-Object { $_ })
+            if ($cat.Count -eq 1 -and $cat[0] -is [System.Array]) { $cat = @($cat[0]) }
+            $names = @($cat | ForEach-Object { $_.Name })
+            $expected = @('Oyun', 'Yayin', 'Toplanti', 'Hizli', 'Bufferbloat', 'Tam')
+            $allPresent = (@($expected | Where-Object { $names -notcontains $_ }).Count -eq 0)
+            $metaOk = (@($cat | Where-Object { @($_.Engines).Count -lt 1 -or [string]::IsNullOrWhiteSpace($_.TargetSla) }).Count -eq 0)
+            Write-Output ('HIZ_LIST_OK:' + ($cat.Count -eq 6 -and $allPresent -and $metaOk))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HIZ_LIST_OK:True'
+    }
+
+    It 'F31.2: Get-ArsenikSpeedProfileVerdict evaluates Oyun PASS/FAIL and Yayin WARN deterministically' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $vPass = Get-ArsenikSpeedProfileVerdict -SpeedProfile 'Oyun' `
+                -Waveform ([pscustomobject]@{ OfficialGrade = 'A+'; Grade = 'A+' }) `
+                -PingZero ([pscustomobject]@{ BestAvgMs = 22.0; BestP95Ms = 31.0; JitterMs = 2.0 })
+            $vFail = Get-ArsenikSpeedProfileVerdict -SpeedProfile 'Oyun' `
+                -Waveform ([pscustomobject]@{ OfficialGrade = 'F'; Grade = 'F' }) `
+                -PingZero ([pscustomobject]@{ BestAvgMs = 95.0; BestP95Ms = 140.0; JitterMs = 18.0 })
+            $vWarn = Get-ArsenikSpeedProfileVerdict -SpeedProfile 'Yayin' `
+                -FastCom ([pscustomobject]@{ ThrottlePct = 40.0 }) `
+                -ConsensusDl 120.0 -ConsensusUl 25.0
+            $ok = ($vPass.Status -eq 'PASS' -and $vPass.Score -eq 100 -and $vFail.Status -eq 'FAIL' -and $vFail.Score -eq 0 -and $vWarn.Status -eq 'WARN')
+            Write-Output ('VERDICT_OK:' + $ok)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'VERDICT_OK:True'
+    }
+
+    It 'F31.3: zd frecency store and dosya-hash verification work cleanly under StrictMode' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) ('ars_zd_hash_' + [guid]::NewGuid().ToString('N'))
+            $subDir = Join-Path $tmpRoot 'ProjeAlpha'
+            $deadDir = Join-Path $tmpRoot 'SilinmisKlasor'
+            $store = Join-Path $tmpRoot 'frecency.json'
+            $sampleFile = Join-Path $tmpRoot 'sample.txt'
+            $null = New-Item -ItemType Directory -Path $subDir -Force
+            $null = New-Item -ItemType Directory -Path $deadDir -Force
+            [IO.File]::WriteAllText($sampleFile, 'arsenik-hash-check', [Text.UTF8Encoding]::new($false))
+            $savedLoc = Get-Location
+            try {
+                $null = zd -AddPath $subDir -StorePath $store -Json | ConvertFrom-Json
+                $null = zd -AddPath $deadDir -StorePath $store -Json | ConvertFrom-Json
+                Remove-Item -LiteralPath $deadDir -Force
+                $pr = zd -Prune -StorePath $store -Json | ConvertFrom-Json
+                $jmp = zd 'alpha' -StorePath $store -Json | ConvertFrom-Json
+                $inTarget = ((Get-Location).ProviderPath -eq (Get-Item -LiteralPath $subDir).FullName)
+                $h1 = dosya-hash $sampleFile -Algorithm SHA256 -Json | ConvertFrom-Json
+                $hOk = dosya-hash $sampleFile -Algorithm SHA256 -Expected $h1.Hash.ToLowerInvariant() -Json | ConvertFrom-Json
+                $hBad = dosya-hash $sampleFile -Algorithm SHA256 -Expected ('0' * 64) -Json | ConvertFrom-Json
+                $ok = ($pr.Removed -eq 1 -and $pr.Remaining -eq 1 -and $jmp.Jumped -eq $true -and $inTarget -and $hOk.Matched -eq $true -and $hBad.Matched -eq $false)
+                Write-Output ('ZD_HASH_OK:' + $ok)
+            } finally {
+                Set-Location -LiteralPath $savedLoc.ProviderPath
+                if (Test-Path -LiteralPath $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ZD_HASH_OK:True'
+    }
+}
