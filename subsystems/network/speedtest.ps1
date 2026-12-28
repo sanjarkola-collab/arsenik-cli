@@ -3267,6 +3267,7 @@ function global:Get-ArsenikSpeedProfileCatalog {
         Hazir hiz testi profillerinin (Oyun, Yayin, Toplanti, Hizli, Tam, Bufferbloat) metadatasini ve SLA hedeflerini dondurur.
     #>
     [CmdletBinding()]
+    [OutputType([object[]])]
     param()
 
     return @(
