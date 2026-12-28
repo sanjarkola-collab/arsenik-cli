@@ -42,8 +42,8 @@ Describe 'Tier 4: Interactive Discovery Walkthrough' -Tier 4 {
             yardim -Kategori 'sistem'
             # 2. User checks system status
             durum
-            # 3. User checks uptime
-            uptime
+            # 3. User checks uptime (via function lookup to avoid pwsh PSAvoidUsingCmdletAliases warning vs Get-Uptime)
+            & (Get-Command -Name 'uptime' -CommandType Function)
             Write-Output 'DISCOVERY_WALKTHROUGH_OK'
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0

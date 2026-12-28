@@ -142,4 +142,19 @@ Describe 'Tier 3: CommandNotFound Auto-Resolution Pipeline' -Tier 3 {
         Assert-Match -Actual $result.StdOut -Pattern 'TOOLS_LAZY_JSON_OK:True'
         Assert-Match -Actual $result.StdOut -Pattern 'HELP_OK:True'
     }
+
+    It 'T3.8: Lazy stubs resolve hiz-profil, profil-bench, env-bul, and git-ozet and appear in yardim' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $hText = (yardim hepsi 6>&1 | Out-String)
+            $cmdsOk = ($hText -match 'hiz-profil') -and ($hText -match 'profil-bench') -and ($hText -match 'env-bul') -and ($hText -match 'git-ozet')
+            $ev = env-bul -PathOnly -Json | ConvertFrom-Json
+            $stOk = ($ev.PathOnly -eq $true) -and ($null -ne (Get-Command -Name 'hiz-profil' -ErrorAction SilentlyContinue))
+            Write-Output ('T38_OK:' + ($cmdsOk -and $stOk))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'T38_OK:True'
+    }
 }

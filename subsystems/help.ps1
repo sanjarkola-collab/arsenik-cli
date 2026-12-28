@@ -58,8 +58,9 @@ function global:yardim {
 
     if ($showAg) {
         [void]$sb.AppendLine("`n  $($t.Cyan)$($t.Bold)AG$($t.Reset)")
-        & $addRow 'hiz-capraz'       '5 motorlu capraz hiz (-Quick|-History|-ExportPath)' $t.Cyan
-        & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (yedek: librespeed)' $t.Cyan
+        & $addRow 'hiz-capraz'       '5 motorlu test (-SpeedProfile|-Quick|-History -Json)' $t.Cyan
+        & $addRow 'hiz-profil'       'Hazir profil: Oyun|Yayin|Toplanti|Hizli|Tam (-Json)' $t.Cyan
+        & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (-Json | yedek: librespeed)' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan
         & $addRow 'pingzero'         'Oyun sunuculari canli ping, P95 ve jitter (-Json)' $t.Cyan
         & $addRow 'dpi [ac|kapat]'   'Sansur kalkanini yonetir (-DryRun|-Json|tara)' $t.Cyan
@@ -73,6 +74,8 @@ function global:yardim {
     if ($showArac) {
         [void]$sb.AppendLine("`n  $($t.Purple)$($t.Bold)ARACLAR$($t.Reset)")
         & $addRow 'arsenik-doktor'   'Profil sagligi ve CLI envanteri (-Json)' $t.Purple
+        & $addRow 'profil-bench'     'Profil soguk acilis SLA olcumu (-Json)' $t.Purple
+        & $addRow 'env-bul'          'Ortam/PATH denetimi (-PathOnly|-DeadOnly|-Json)' $t.Purple
         & $addRow 'arsenik-eklenti'  'Yerel eklentiler: list|validate|reload (-Json)' $t.Purple
         & $addRow 'll / la / tree'   'Modern eza dosya listesi ve agac gorunumu' $t.Purple
         & $addRow 'view / mkcd / fz' 'bat goruntule | klasor ac+gir | fzf hizli atla' $t.Purple
@@ -86,6 +89,7 @@ function global:yardim {
         & $addRow 'gs / ga / gcommit' 'git status -sb | git add (-A) | git commit -m' $t.Green
         & $addRow 'gp / gl / gd'      'git push | git log -n 10 | git diff' $t.Green
         & $addRow 'gb / gco / gundo'  'git branch -a | git checkout | soft reset HEAD~1' $t.Green
+        & $addRow 'git-ozet'          'Dal, ahead/behind, dosya durumu ozeti (-Json)' $t.Green
     }
 
     [void]$sb.AppendLine(("`n  {0}PS {1} ({2}) | Tum komutlar: yardim hepsi{3}`n" -f $t.Muted, $PSVersionTable.PSVersion, $PSVersionTable.PSEdition, $t.Reset))

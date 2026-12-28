@@ -758,4 +758,29 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Match -Actual $result.StdOut -Pattern 'DPI_DRYRUN_OK:True'
         Assert-Match -Actual $result.StdOut -Pattern 'NEW_JSON_CONTRACTS_OK:True'
     }
+
+    It 'T2.29: hiz-profil and hiz-capraz -SpeedProfile expose validated profile routing and reject invalid names' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            function global:Get-ArsenikNetworkContext { $null }
+            function global:Invoke-KaanProfileCloudflareSpeed {
+                param([switch]$LoadedLatency)
+                $null = $LoadedLatency
+                [pscustomobject]@{ Status='Success'; Engine='Mock'; Colo='IST'; PingMs=10.0; JitterMs=1.0; PingSamples=5; DownloadMbps=500.0; UploadMbps=50.0; LoadedDownloadPingMs=12.0; LoadedUploadPingMs=14.0; DownloadDeltaMs=2.0; UploadDeltaMs=4.0; Grade='A+'; OfficialWaveformGrade='A+'; RateLimited=$false }
+            }
+            function global:Invoke-ArsenikPingZeroEngine {
+                param($Count, [switch]$Quiet)
+                $null = $Count, $Quiet
+                [pscustomobject]@{ Status='Success'; BestHub='MockHub'; BestAvgMs=12.0; BestP95Ms=14.0; JitterMs=1.0; GamingGrade='Kusursuz'; Targets=@() }
+            }
+            $res = hiz-profil Oyun -Json -CooldownSec 0
+            $badThrew = $false
+            try { $null = hiz-profil -Profil 'BilinmeyenProfil' } catch { $badThrew = $true }
+            Write-Output ('SPEED_PROFILE_OK:' + ($res.SpeedProfile -eq 'Oyun' -and $null -ne $res.Waveform -and $null -ne $res.PingZero -and $null -eq $res.FastCom -and $badThrew))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'SPEED_PROFILE_OK:True'
+    }
 }

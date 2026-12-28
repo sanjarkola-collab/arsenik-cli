@@ -85,7 +85,13 @@ function global:driverguncelle {
         return
     }
 
-    $root = Get-KaanUtilRoot
+    $root = if (Get-Command -Name 'Get-KaanUtilRoot' -CommandType Function -ErrorAction SilentlyContinue) {
+        Get-KaanUtilRoot
+    } elseif (Get-Command -Name 'Get-KaanProfileRoot' -CommandType Function -ErrorAction SilentlyContinue) {
+        Get-KaanProfileRoot
+    } else {
+        $null
+    }
     $repairScript = if ($root) { Join-Path $root 'scripts\driverguncelle.ps1' } else { $null }
     if ($repairScript -and (Test-Path -LiteralPath $repairScript -PathType Leaf) -and ($Install -or $Advanced -or $DriversPath)) {
         $forward = @{}
@@ -1017,7 +1023,13 @@ function global:yukselt {
 
     $literal = { param([string]$Value) "'" + $Value.Replace("'", "''") + "'" }
     $parts = New-Object 'System.Collections.Generic.List[string]'
-    $root = Get-KaanUtilRoot
+    $root = if (Get-Command -Name 'Get-KaanUtilRoot' -CommandType Function -ErrorAction SilentlyContinue) {
+        Get-KaanUtilRoot
+    } elseif (Get-Command -Name 'Get-KaanProfileRoot' -CommandType Function -ErrorAction SilentlyContinue) {
+        Get-KaanProfileRoot
+    } else {
+        $null
+    }
     if ($root) { $parts.Add('$env:KAANUTIL_HOME = ' + (& $literal $root) + ';') }
     $parts.Add('& ' + (& $literal $Komut))
     foreach ($argument in @($Argumanlar)) {
@@ -1051,8 +1063,8 @@ function global:sistem-saglik {
     )
 
     $uiLoaded = (Test-Path -LiteralPath 'Variable:global:ArsenikUiLoaded') -and [bool](Get-Variable -Name 'ArsenikUiLoaded' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
-    if (-not $Json -and -not $uiLoaded) {
-        $parentDir = if ($PSScriptRoot) { Split-Path -Path $PSScriptRoot -Parent } else { '' }
+    if (-not $Json -and -not $uiLoaded -and -not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+        $parentDir = Split-Path -Path $PSScriptRoot -Parent
         foreach ($cand in @((Join-Path $parentDir 'ui.ps1'), (Join-Path $PSScriptRoot 'ui.ps1'))) {
             if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) { . $cand; break }
         }

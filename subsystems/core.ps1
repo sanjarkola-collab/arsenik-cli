@@ -749,3 +749,309 @@ function global:gundo {
         Write-Host "  [!] Son commit geri alinamadi (git deposu veya onceki commit yok)." -ForegroundColor Yellow
     }
 }
+
+# -- 8. Modern Profile Diagnostics & Productivity Helpers (Lazy-Loaded, -Json Safe)
+function global:profil-bench {
+    <#
+    .SYNOPSIS
+        Aktif PowerShell profilinin soguk acilis suresini (SLA: PS 5.1 < 100 ms, PS 7+ < 200 ms) olcer.
+    #>
+    [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
+    param(
+        [ValidateRange(1, 10)]
+        [int]$Iterations = 3,
+        [switch]$Json
+    )
+
+    $profRoot = if (Get-Command -Name 'Get-KaanProfileRoot' -CommandType Function -ErrorAction SilentlyContinue) {
+        Get-KaanProfileRoot
+    } else { '' }
+    $profScript = ''
+    if (Test-Path -LiteralPath 'Variable:global:ArsenikProfileRoot') {
+        $arRoot = [string](Get-Variable -Name 'ArsenikProfileRoot' -Scope Global -ValueOnly -ErrorAction Ignore)
+        if ($arRoot -and (Test-Path -LiteralPath (Join-Path $arRoot 'Microsoft.PowerShell_profile.ps1') -PathType Leaf)) {
+            $profScript = Join-Path $arRoot 'Microsoft.PowerShell_profile.ps1'
+        }
+    }
+    if (-not $profScript -and $profRoot -and (Test-Path -LiteralPath (Join-Path $profRoot 'assets\KaanProfile.ps1') -PathType Leaf)) {
+        $profScript = Join-Path $profRoot 'assets\KaanProfile.ps1'
+    }
+    if (-not $profScript -and $PROFILE -and (Test-Path -LiteralPath ([string]$PROFILE) -PathType Leaf)) {
+        $profScript = [string]$PROFILE
+    }
+
+    $targetSla = if ($PSVersionTable.PSVersion.Major -ge 7) { 200 } else { 100 }
+    $samples = [System.Collections.Generic.List[double]]::new()
+    $hostExe = (Get-Process -Id $PID).Path
+    if (-not $hostExe -or [System.IO.Path]::GetFileName($hostExe) -notin @('pwsh.exe', 'powershell.exe')) {
+        $hostExe = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
+    }
+
+    if ($profScript) {
+        $escapedProf = $profScript.Replace("'", "''")
+        $probeCode = "`$sw=[Diagnostics.Stopwatch]::StartNew(); . '$escapedProf'; `$sw.Stop(); [Console]::WriteLine([math]::Round(`$sw.Elapsed.TotalMilliseconds, 2).ToString([Globalization.CultureInfo]::InvariantCulture))"
+        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode))
+        for ($i = 0; $i -lt $Iterations; $i++) {
+            try {
+                $outLine = (& $hostExe -NoLogo -NoProfile -NonInteractive -EncodedCommand $enc 2>$null | Select-Object -Last 1)
+                $msVal = 0.0
+                if ([double]::TryParse(([string]$outLine).Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$msVal)) {
+                    $samples.Add($msVal)
+                }
+            } catch { $null = $_ }
+        }
+    }
+
+    $avgMs = 0.0; $minMs = 0.0; $maxMs = 0.0
+    if ($samples.Count -gt 0) {
+        $st = $samples | Measure-Object -Minimum -Average -Maximum
+        $avgMs = [math]::Round([double]$st.Average, 2)
+        $minMs = [math]::Round([double]$st.Minimum, 2)
+        $maxMs = [math]::Round([double]$st.Maximum, 2)
+    }
+    $loadedDict = if (Test-Path -LiteralPath 'Variable:global:ArsenikLoadedSubsystems') { Get-Variable -Name 'ArsenikLoadedSubsystems' -Scope Global -ValueOnly -ErrorAction Ignore } else { $null }
+    $loadedKeys = @(if ($loadedDict -is [System.Collections.IDictionary] -and $loadedDict.Count -gt 0) { $loadedDict.Keys | Sort-Object })
+    $slaPass = ($samples.Count -gt 0) -and ($avgMs -lt $targetSla)
+
+    if ($Json) {
+        return ([ordered]@{
+            PSVersion        = [string]$PSVersionTable.PSVersion
+            PSEdition        = [string]$PSVersionTable.PSEdition
+            ProfilePath      = $profScript
+            Iterations       = $samples.Count
+            SamplesMs        = @($samples.ToArray())
+            MinMs            = $minMs
+            AvgMs            = $avgMs
+            MaxMs            = $maxMs
+            TargetSlaMs      = $targetSla
+            SlaPass          = [bool]$slaPass
+            LoadedSubsystems = @($loadedKeys)
+        } | ConvertTo-Json -Depth 4)
+    }
+
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title 'PROFIL ACILIS BENCHMARK' -Accent 'Cyan'
+        Write-ArsenikKV -Key 'Motor'       -Value ("PS {0} ({1})" -f $PSVersionTable.PSVersion, $PSVersionTable.PSEdition) -ValueColor 'Text'
+        Write-ArsenikKV -Key 'Profil'      -Value $(if ($profScript) { $profScript } else { '(bulunamadi)' }) -ValueColor 'Muted'
+        Write-ArsenikKV -Key 'Olcumler'    -Value ("Min {0} ms | Ort {1} ms | Maks {2} ms ({3} tur)" -f $minMs, $avgMs, $maxMs, $samples.Count) -ValueColor $(if ($slaPass) { 'Green' } else { 'Amber' })
+        Write-ArsenikKV -Key 'SLA (<ms)'   -Value ("{0} ms -> {1}" -f $targetSla, $(if ($slaPass) { 'PASS' } else { 'YAVAS' })) -ValueColor $(if ($slaPass) { 'Green' } else { 'Red' })
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    } else {
+        Write-Host ("  [PROFIL-BENCH] PS {0} | Min={1}ms Avg={2}ms Max={3}ms | SLA<{4}ms: {5}" -f $PSVersionTable.PSVersion, $minMs, $avgMs, $maxMs, $targetSla, $slaPass) -ForegroundColor $(if ($slaPass) { 'Green' } else { 'Yellow' })
+    }
+}
+
+function global:env-bul {
+    <#
+    .SYNOPSIS
+        Ortam degiskenlerini ve PATH girdilerini filtreler; sir/token degerlerini otomatik maskeler (-Json destekli).
+    #>
+    [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
+    param(
+        [Parameter(Position = 0)]
+        [string]$Filter = '',
+        [switch]$PathOnly,
+        [switch]$DeadOnly,
+        [switch]$Json
+    )
+
+    $filterNorm = if ($Filter) { $Filter.Trim().ToLowerInvariant() } else { '' }
+    $secretNameRx = '(?i)(?:KEY|TOKEN|SECRET|PASS|AUTH|HASH|SESSION|CRED|CERT|COOKIE|PRIVATE)'
+
+    $envRows = [System.Collections.Generic.List[object]]::new()
+    if (-not $PathOnly -and -not $DeadOnly) {
+        $allVars = [Environment]::GetEnvironmentVariables()
+        foreach ($k in ($allVars.Keys | Sort-Object)) {
+            $kStr = [string]$k
+            $vStr = [string]$allVars[$k]
+            if ($filterNorm -and -not $kStr.ToLowerInvariant().Contains($filterNorm) -and -not $vStr.ToLowerInvariant().Contains($filterNorm)) {
+                continue
+            }
+            $isSecret = [regex]::IsMatch($kStr, $secretNameRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+            $envRows.Add([pscustomobject]@{
+                Name     = $kStr
+                Value    = if ($isSecret) { '<REDACTED>' } else { $vStr }
+                Redacted = [bool]$isSecret
+            })
+        }
+    }
+
+    $pathRows = [System.Collections.Generic.List[object]]::new()
+    if ($PathOnly -or $DeadOnly -or -not $filterNorm) {
+        $seenPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $rawPath = [string]([Environment]::GetEnvironmentVariable('PATH'))
+        foreach ($seg in ($rawPath -split ';')) {
+            $trimmed = $seg.Trim()
+            if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+            $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+            if ($filterNorm -and -not $trimmed.ToLowerInvariant().Contains($filterNorm) -and -not $expanded.ToLowerInvariant().Contains($filterNorm)) {
+                continue
+            }
+            $exists = try { [System.IO.Directory]::Exists($expanded) } catch { $false }
+            $isDup = -not $seenPaths.Add($expanded)
+            if ($DeadOnly -and $exists) { continue }
+            $pathRows.Add([pscustomobject]@{
+                Path      = $trimmed
+                Expanded  = $expanded
+                Exists    = [bool]$exists
+                Duplicate = [bool]$isDup
+            })
+        }
+    }
+
+    if ($Json) {
+        return ([ordered]@{
+            Filter        = $Filter
+            PathOnly      = [bool]$PathOnly
+            DeadOnly      = [bool]$DeadOnly
+            EnvCount      = $envRows.Count
+            PathCount     = $pathRows.Count
+            DeadPathCount = @($pathRows | Where-Object { -not $_.Exists }).Count
+            DuplicateCount = @($pathRows | Where-Object { $_.Duplicate }).Count
+            Variables     = @($envRows.ToArray())
+            PathEntries   = @($pathRows.ToArray())
+        } | ConvertTo-Json -Depth 4)
+    }
+
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title 'ORTAM & PATH DENETIMI' -Accent 'Cyan'
+        foreach ($row in $envRows) {
+            $valDisp = if ($row.Value.Length -gt 70) { $row.Value.Substring(0, 67) + '...' } else { $row.Value }
+            Write-ArsenikKV -Key $row.Name -Value $valDisp -ValueColor $(if ($row.Redacted) { 'Amber' } else { 'Text' })
+        }
+        foreach ($pr in $pathRows) {
+            $tags = @()
+            if (-not $pr.Exists) { $tags += 'OLU' }
+            if ($pr.Duplicate) { $tags += 'CIFTE' }
+            $status = if ($tags.Count -gt 0) { '[' + ($tags -join ',') + '] ' } else { '[OK] ' }
+            $col = if (-not $pr.Exists) { 'Red' } elseif ($pr.Duplicate) { 'Amber' } else { 'Green' }
+            Write-ArsenikKV -Key 'PATH' -Value ($status + $pr.Path) -ValueColor $col
+        }
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    } else {
+        foreach ($row in $envRows) { Write-Host ("  {0} = {1}" -f $row.Name, $row.Value) }
+        foreach ($pr in $pathRows) { Write-Host ("  PATH [{0}] {1}" -f $(if ($pr.Exists) { 'OK' } else { 'DEAD' }), $pr.Path) }
+    }
+}
+
+function global:git-ozet {
+    <#
+    .SYNOPSIS
+        Mevcut dizindeki Git deposunun dal, ahead/behind, dosya durumu ve son commit ozetini gosterir (-Json destekli).
+    #>
+    [CmdletBinding()]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
+    param(
+        [switch]$Json
+    )
+
+    $gitCmd = Get-Command git.exe, git -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $gitCmd) {
+        if ($Json) { return ([ordered]@{ InGitRepo = $false; Error = 'git bulunamadi' } | ConvertTo-Json -Depth 3) }
+        Write-Warning 'git bulunamadi.'
+        return
+    }
+
+    $locInfo = $ExecutionContext.SessionState.Path.CurrentLocation
+    if ($locInfo.Provider.Name -ne 'FileSystem' -or [string]::IsNullOrWhiteSpace($locInfo.ProviderPath)) {
+        if ($Json) { return ([ordered]@{ InGitRepo = $false; RepoRoot = $null } | ConvertTo-Json -Depth 3) }
+        Write-Host '  [!] Mevcut dizin bir dosya sistemi Git deposu degil.' -ForegroundColor Yellow
+        return
+    }
+    $cwd = $locInfo.ProviderPath
+
+    $repoRoot = ''
+    try {
+        $rootLines = @(& $gitCmd.Source -C $cwd rev-parse --show-toplevel 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $rootLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$rootLines[0])) {
+            $repoRoot = ([string]$rootLines[0]).Trim()
+        }
+    } catch { $null = $_ }
+
+    if ([string]::IsNullOrWhiteSpace($repoRoot)) {
+        if ($Json) { return ([ordered]@{ InGitRepo = $false; RepoRoot = $null } | ConvertTo-Json -Depth 3) }
+        Write-Host '  [!] Mevcut dizin bir Git deposu degil.' -ForegroundColor Yellow
+        return
+    }
+
+    $branch = ''
+    try {
+        $brLines = @(& $gitCmd.Source -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $brLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$brLines[0])) {
+            $branch = ([string]$brLines[0]).Trim()
+        }
+    } catch { $null = $_ }
+    $upstream = ''
+    $ahead = 0
+    $behind = 0
+    try {
+        $upLines = @(& $gitCmd.Source -C $repoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $upLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$upLines[0])) {
+            $upstream = ([string]$upLines[0]).Trim()
+            $abLines = @(& $gitCmd.Source -C $repoRoot rev-list --left-right --count 'HEAD...@{u}' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $abLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$abLines[0])) {
+                $parts = ([string]$abLines[0]).Trim() -split '\s+'
+                if ($parts.Count -ge 2) {
+                    $null = [int]::TryParse($parts[0], [ref]$ahead)
+                    $null = [int]::TryParse($parts[1], [ref]$behind)
+                }
+            }
+        }
+    } catch { $null = $_ }
+
+    $staged = 0; $modified = 0; $untracked = 0
+    try {
+        $statusLines = @(& $gitCmd.Source -C $repoRoot status --porcelain 2>$null)
+        foreach ($sl in $statusLines) {
+            if ([string]::IsNullOrEmpty($sl) -or $sl.Length -lt 2) { continue }
+            $x = $sl[0]; $y = $sl[1]
+            if ($x -eq '?' -and $y -eq '?') { $untracked++ }
+            else {
+                if ($x -ne ' ') { $staged++ }
+                if ($y -ne ' ') { $modified++ }
+            }
+        }
+    } catch { $null = $_ }
+
+    $recent = @()
+    try {
+        $recent = @(& $gitCmd.Source -C $repoRoot log --oneline -n 3 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    } catch { $null = $_ }
+
+    $payload = [ordered]@{
+        InGitRepo     = $true
+        RepoRoot      = $repoRoot
+        Branch        = $branch
+        Upstream      = $upstream
+        Ahead         = $ahead
+        Behind        = $behind
+        Staged        = $staged
+        Modified      = $modified
+        Untracked     = $untracked
+        Clean         = ($staged -eq 0 -and $modified -eq 0 -and $untracked -eq 0)
+        RecentCommits = @($recent)
+    }
+
+    if ($Json) { return ($payload | ConvertTo-Json -Depth 4) }
+
+    $useUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
+    if ($useUi) {
+        Write-ArsenikSection -Title 'GIT DEPO OZETI' -Accent 'Green'
+        Write-ArsenikKV -Key 'Depo'     -Value $repoRoot -ValueColor 'Muted'
+        $brLine = if ($upstream) { "$branch -> $upstream (+$ahead / -$behind)" } else { $branch }
+        Write-ArsenikKV -Key 'Dal'      -Value $brLine -ValueColor 'Purple'
+        $stLine = if ($payload.Clean) { 'Temiz (0 degisiklik)' } else { "Staged: $staged | Degisen: $modified | Izlenmeyen: $untracked" }
+        Write-ArsenikKV -Key 'Durum'    -Value $stLine -ValueColor $(if ($payload.Clean) { 'Green' } else { 'Amber' })
+        foreach ($c in $recent) { Write-ArsenikKV -Key 'Commit' -Value $c -ValueColor 'Text' }
+        Write-ArsenikSectionEnd
+        Write-Host ''
+    } else {
+        Write-Host ("  [GIT] {0} ({1}) | staged={2} modified={3} untracked={4}" -f $repoRoot, $branch, $staged, $modified, $untracked) -ForegroundColor Cyan
+    }
+}

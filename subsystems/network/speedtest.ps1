@@ -2347,7 +2347,9 @@ function global:Show-ArsenikSpeedHistory {
     param(
         [ValidateRange(1, 500)]
         [int]$Last = 10,
-        [string]$HistoryPath
+        [string]$HistoryPath,
+        [string]$CsvExportPath,
+        [switch]$Json
     )
 
     $histFile = if (-not [string]::IsNullOrWhiteSpace($HistoryPath)) {
@@ -2355,7 +2357,21 @@ function global:Show-ArsenikSpeedHistory {
     } else {
         Get-ArsenikSpeedHistoryPath -ForRead
     }
+    $gradeOrder = @('A+', 'A', 'B', 'C', 'D', 'F')
+    $gradeCounts = [ordered]@{}
+    foreach ($gk in $gradeOrder) { $gradeCounts[$gk] = 0 }
     if (-not [System.IO.File]::Exists($histFile)) {
+        if ($Json) {
+            return ([ordered]@{
+                Count             = 0
+                HistoryPath       = $histFile
+                Download          = $null
+                Upload            = $null
+                Ping              = $null
+                GradeDistribution = $gradeCounts
+                Records           = @()
+            } | ConvertTo-Json -Depth 5)
+        }
         Write-Host ("  {0} Henuz kayitli hiz testi gecmisi bulunamadi ({1})." -f (Format-ArsenikBadge -Text 'BOS' -Level 'Info'), $histFile)
         return
     }
@@ -2370,21 +2386,39 @@ function global:Show-ArsenikSpeedHistory {
     }
 
     if ($records.Count -eq 0) {
+        if ($Json) {
+            return ([ordered]@{
+                Count             = 0
+                HistoryPath       = $histFile
+                Download          = $null
+                Upload            = $null
+                Ping              = $null
+                GradeDistribution = $gradeCounts
+                Records           = @()
+            } | ConvertTo-Json -Depth 5)
+        }
         Write-Host ("  {0} Hiz gecmisi bos." -f (Format-ArsenikBadge -Text 'BOS' -Level 'Info'))
         return
     }
 
-    $t = $global:ArsenikTheme
-    Write-ArsenikBanner -Title 'HIZ TESTI GECMISI & TREND ANALIZI' -Subtitle ("Son {0} olcum ({1})" -f $records.Count, $histFile) -Accent 'Cyan'
-    Write-Host ("  {0}{1,-19} {2,-7} {3,12} {4,12} {5,9} {6,8}{7}" -f $t.Amber, 'Tarih / Saat', 'Mod', 'Indirme', 'Yukleme', 'Ping', 'Grade', $t.Reset)
-    Write-Host ("  {0}{1}{2}" -f $t.Muted, (([string]$global:ArsenikGlyphs.H) * 76), $t.Reset)
+    if (-not [string]::IsNullOrWhiteSpace($CsvExportPath)) {
+        try {
+            $csvDir = Split-Path -Parent $CsvExportPath
+            if ($csvDir -and -not [System.IO.Directory]::Exists($csvDir)) { $null = New-Item -Path $csvDir -ItemType Directory -Force }
+            $records | Export-Csv -LiteralPath $CsvExportPath -NoTypeInformation -Encoding UTF8 -Force
+            if (-not $Json) {
+                Write-Host "  [OK] Hiz gecmisi CSV disa aktarildi: $CsvExportPath" -ForegroundColor Green
+            }
+        } catch {
+            if (-not $Json) {
+                Write-Warning "CSV disa aktarilamadi ($CsvExportPath): $($_.Exception.Message)"
+            }
+        }
+    }
 
     $dlVals = [System.Collections.Generic.List[double]]::new()
     $ulVals = [System.Collections.Generic.List[double]]::new()
     $pingVals = [System.Collections.Generic.List[double]]::new()
-    $gradeOrder = @('A+', 'A', 'B', 'C', 'D', 'F')
-    $gradeCounts = [ordered]@{}
-    foreach ($gk in $gradeOrder) { $gradeCounts[$gk] = 0 }
     $getProp = {
         param($Obj, [string]$Name)
         if ($null -eq $Obj) { return $null }
@@ -2392,6 +2426,49 @@ function global:Show-ArsenikSpeedHistory {
         if ($null -ne $p) { return $p.Value }
         return $null
     }
+
+    if ($Json) {
+        foreach ($r in $records) {
+            $rDl   = & $getProp $r 'DownloadMbps'
+            $rUl   = & $getProp $r 'UploadMbps'
+            $rPing = & $getProp $r 'PingMs'
+            $rGrd  = & $getProp $r 'Grade'
+            if ($null -ne $rDl) { $dlVals.Add([double]$rDl) }
+            if ($null -ne $rUl) { $ulVals.Add([double]$rUl) }
+            if ($null -ne $rPing) { $pingVals.Add([double]$rPing) }
+            $gRaw = if ($rGrd) { [string]$rGrd } else { '' }
+            if ($gRaw -and $gRaw -ne '--' -and $gRaw -ne 'Olculemedi') {
+                if ($gradeCounts.Contains($gRaw)) { $gradeCounts[$gRaw]++ } else { $gradeCounts[$gRaw] = 1 }
+            }
+        }
+        $dlSummary = if ($dlVals.Count -gt 0) {
+            $s = $dlVals | Measure-Object -Minimum -Average -Maximum
+            [ordered]@{ Min = [math]::Round($s.Minimum, 2); Avg = [math]::Round($s.Average, 2); Max = [math]::Round($s.Maximum, 2); P90 = [math]::Round((Get-KaanProfilePercentile -Values $dlVals.ToArray() -Percentile 0.90), 2) }
+        } else { $null }
+        $ulSummary = if ($ulVals.Count -gt 0) {
+            $s = $ulVals | Measure-Object -Minimum -Average -Maximum
+            [ordered]@{ Min = [math]::Round($s.Minimum, 2); Avg = [math]::Round($s.Average, 2); Max = [math]::Round($s.Maximum, 2); P90 = [math]::Round((Get-KaanProfilePercentile -Values $ulVals.ToArray() -Percentile 0.90), 2) }
+        } else { $null }
+        $pingSummary = if ($pingVals.Count -gt 0) {
+            $s = $pingVals | Measure-Object -Minimum -Average -Maximum
+            [ordered]@{ Min = [math]::Round($s.Minimum, 2); Avg = [math]::Round($s.Average, 2); Max = [math]::Round($s.Maximum, 2); P95 = [math]::Round((Get-KaanProfilePercentile -Values $pingVals.ToArray() -Percentile 0.95), 2) }
+        } else { $null }
+        return ([ordered]@{
+            Count             = $records.Count
+            HistoryPath       = $histFile
+            Download          = $dlSummary
+            Upload            = $ulSummary
+            Ping              = $pingSummary
+            GradeDistribution = $gradeCounts
+            Records           = @($records.ToArray())
+        } | ConvertTo-Json -Depth 6)
+    }
+
+    $t = $global:ArsenikTheme
+    Write-ArsenikBanner -Title 'HIZ TESTI GECMISI & TREND ANALIZI' -Subtitle ("Son {0} olcum ({1})" -f $records.Count, $histFile) -Accent 'Cyan'
+    Write-Host ("  {0}{1,-19} {2,-7} {3,12} {4,12} {5,9} {6,8}{7}" -f $t.Amber, 'Tarih / Saat', 'Mod', 'Indirme', 'Yukleme', 'Ping', 'Grade', $t.Reset)
+    Write-Host ("  {0}{1}{2}" -f $t.Muted, (([string]$global:ArsenikGlyphs.H) * 76), $t.Reset)
+
     foreach ($r in $records) {
         $rTs   = & $getProp $r 'Timestamp'
         $rMode = & $getProp $r 'Mode'
@@ -2474,6 +2551,9 @@ function global:hiz-capraz {
         [switch]$WaveformOnly,
         [Alias('Hizli')]
         [switch]$Quick,
+        [ValidateSet('Default', 'Oyun', 'Yayin', 'Toplanti', 'Hizli', 'Tam', 'Bufferbloat')]
+        [Alias('Profil')]
+        [string]$SpeedProfile = 'Default',
         [Alias('Gecmis')]
         [switch]$History,
         [ValidateRange(1, 100)]
@@ -2493,18 +2573,47 @@ function global:hiz-capraz {
     }
 
     if ($History) {
-        Show-ArsenikSpeedHistory -Last $HistoryCount
-        return
+        return (Show-ArsenikSpeedHistory -Last $HistoryCount -CsvExportPath $ExportPath -Json:$Json)
     }
 
-    $runSpecific   = $OoklaOnly -or $CloudflareOnly -or $LibreSpeedOnly -or $FastOnly -or $PingOnly -or $WaveformOnly -or $Quick
+    $profWaveform = $false
+    $profOokla = $false
+    $profCf = $false
+    $profFast = $false
+    $profPing = $false
+    switch ($SpeedProfile) {
+        'Oyun' {
+            $profWaveform = $true; $profPing = $true
+            if (-not $PSBoundParameters.ContainsKey('CooldownSec')) { $CooldownSec = 2 }
+        }
+        'Yayin' {
+            $profCf = $true; $profFast = $true; $profOokla = $true
+        }
+        'Toplanti' {
+            $profWaveform = $true; $profCf = $true; $profPing = $true
+            if (-not $PSBoundParameters.ContainsKey('CooldownSec')) { $CooldownSec = 2 }
+        }
+        'Hizli' {
+            $Quick = $true
+            if (-not $PSBoundParameters.ContainsKey('CooldownSec')) { $CooldownSec = 1 }
+        }
+        'Bufferbloat' {
+            $WaveformOnly = $true
+        }
+        'Tam' {
+            $CrossValidate = $true; $IncludeLibreSpeed = $true
+        }
+    }
+
+    $hasProfFlags  = $profWaveform -or $profOokla -or $profCf -or $profFast -or $profPing
+    $runSpecific   = $OoklaOnly -or $CloudflareOnly -or $LibreSpeedOnly -or $FastOnly -or $PingOnly -or $WaveformOnly -or $Quick -or $hasProfFlags
     $runAll        = ((-not $runSpecific) -or $CrossValidate) -and (-not $Quick)
-    $runOokla      = $runAll -or $OoklaOnly
-    $runCloudflare = $runAll -or $CloudflareOnly -or $Quick
+    $runOokla      = $runAll -or $OoklaOnly -or $profOokla
+    $runCloudflare = $runAll -or $CloudflareOnly -or $Quick -or $profCf
     $runLibre      = $LibreSpeedOnly -or $IncludeLibreSpeed
-    $runFast       = $runAll -or $FastOnly
-    $runPing       = $runAll -or $PingOnly -or $Quick
-    $runWaveform   = $runAll -or $WaveformOnly
+    $runFast       = $runAll -or $FastOnly -or $profFast
+    $runPing       = $runAll -or $PingOnly -or $Quick -or $profPing
+    $runWaveform   = $runAll -or $WaveformOnly -or $profWaveform
 
     $t = $global:ArsenikTheme
     Write-ArsenikBanner -Title 'CAPRAZ DOGRULAMA HIZ TESTI | 5 MOTORLU AG & BUFFERBLOAT ANALIZI' -Subtitle '1. Waveform (Bufferbloat) | 2. Ookla | 3. Cloudflare/LibreSpeed | 4. Fast.com | 5. PingZero' -Accent 'Cyan' -Width 82
@@ -2816,7 +2925,7 @@ function global:hiz-capraz {
             if ($null -ne $p) { return $p.Value }
             return $null
         }
-        $currMode = if ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
+        $currMode = if ($SpeedProfile -ne 'Default') { $SpeedProfile } elseif ($Quick -and -not $runAll) { 'Quick' } else { 'Full' }
         $currDl   = if ($ooklaResult -and $ooklaResult.DownloadMbps) { [double]$ooklaResult.DownloadMbps } elseif ($cfResult -and $cfResult.DownloadMbps) { [double]$cfResult.DownloadMbps } elseif ($libreResult -and $libreResult.DownloadMbps) { [double]$libreResult.DownloadMbps } else { $null }
         $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
         $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
@@ -3052,6 +3161,7 @@ function global:hiz-capraz {
     }
 
     $outObj = [pscustomobject]@{
+        SpeedProfile   = $SpeedProfile
         NetworkContext = $netCtx
         CooldownSec    = $CooldownSec
         ConsensusDl    = $consensusDl
@@ -3081,6 +3191,24 @@ function global:hiz-capraz {
     if ($Json) {
         return $outObj
     }
+}
+
+function global:hiz-profil {
+    <#
+    .SYNOPSIS
+        Hazir hiz testi profillerini calistirir: Oyun, Yayin, Toplanti, Hizli, Tam, Bufferbloat.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [ValidateSet('Oyun', 'Yayin', 'Toplanti', 'Hizli', 'Tam', 'Bufferbloat', 'Default')]
+        [string]$Profil = 'Oyun',
+        [switch]$Json,
+        [ValidateRange(0, 30)]
+        [int]$CooldownSec = 2,
+        [string]$ExportPath
+    )
+    return (hiz-capraz -SpeedProfile $Profil -Json:$Json -CooldownSec $CooldownSec -ExportPath $ExportPath)
 }
 
 function global:fast        { hiz-capraz -FastOnly @args }
@@ -3136,19 +3264,23 @@ function global:waveform {
     Write-Host ''
 
     if ($Json) {
+        $bloatSrc = if ($result.PSObject.Properties['BloatSource']) { $result.BloatSource } else { $null }
+        $wfOffGrade = if ($result.PSObject.Properties['OfficialGrade']) { $result.OfficialGrade } elseif ($speed.PSObject.Properties['OfficialWaveformGrade']) { $speed.OfficialWaveformGrade } else { $null }
         return [pscustomobject]@{
-            Grade                = $result.Grade
-            GradeExplanation     = $result.GradeText
-            UnloadedPingMs       = $result.UnloadedPingMs
-            JitterMs             = $result.JitterMs
-            DownloadMbps         = $result.DownloadMbps
-            DownloadLoadedPingMs = $result.LoadedDownloadPingMs
-            DownloadDeltaMs      = $speed.DownloadDeltaMs
-            UploadMbps           = $result.UploadMbps
-            UploadLoadedPingMs   = $result.LoadedUploadPingMs
-            UploadDeltaMs        = $speed.UploadDeltaMs
-            WebUrl               = "https://www.waveform.com/tools/bufferbloat"
-            Timestamp            = (Get-Date).ToString("o")
+            Grade                 = $result.Grade
+            OfficialWaveformGrade = $wfOffGrade
+            BloatSource           = $bloatSrc
+            GradeExplanation      = $result.GradeText
+            UnloadedPingMs        = $result.UnloadedPingMs
+            JitterMs              = $result.JitterMs
+            DownloadMbps          = $result.DownloadMbps
+            DownloadLoadedPingMs  = $result.LoadedDownloadPingMs
+            DownloadDeltaMs       = $speed.DownloadDeltaMs
+            UploadMbps            = $result.UploadMbps
+            UploadLoadedPingMs    = $result.LoadedUploadPingMs
+            UploadDeltaMs         = $speed.UploadDeltaMs
+            WebUrl                = "https://www.waveform.com/tools/bufferbloat"
+            Timestamp             = (Get-Date).ToString("o")
         }
     }
 }
@@ -3206,7 +3338,8 @@ function global:speedtest {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
         [string[]]$CliArgs,
-        [int]$TimeoutSeconds = 90
+        [int]$TimeoutSeconds = 90,
+        [switch]$Json
     )
 
     $speedtestExe = Find-KaanProfileOoklaSpeedtestExe
@@ -3215,32 +3348,50 @@ function global:speedtest {
     if ($speedtestExe) {
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $speedtestExe
-        $psi.Arguments = if ($CliArgs -and $CliArgs.Count -gt 0) { $CliArgs -join ' ' } else { '--accept-license --accept-gdpr' }
+        $psi.Arguments = if ($Json) {
+            '--accept-license --accept-gdpr -f json'
+        } elseif ($CliArgs -and $CliArgs.Count -gt 0) {
+            $CliArgs -join ' '
+        } else {
+            '--accept-license --accept-gdpr'
+        }
         $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $false
-        $psi.RedirectStandardError = $false
-        $psi.CreateNoWindow = $false
+        $psi.RedirectStandardOutput = [bool]$Json
+        $psi.RedirectStandardError = [bool]$Json
+        $psi.CreateNoWindow = [bool]$Json
 
         $proc = $null
         try {
             $proc = [System.Diagnostics.Process]::Start($psi)
             if ($proc) {
+                $stdOutTask = if ($Json) { $proc.StandardOutput.ReadToEndAsync() } else { $null }
                 $completed = $proc.WaitForExit($TimeoutSeconds * 1000)
                 if (-not $completed) {
-                    Write-Host "  [!] Speedtest $TimeoutSeconds saniye icinde yanit vermedi (zaman asimi), sonlandiriliyor..." -ForegroundColor Yellow
+                    if (-not $Json) {
+                        Write-Host "  [!] Speedtest $TimeoutSeconds saniye icinde yanit vermedi (zaman asimi), sonlandiriliyor..." -ForegroundColor Yellow
+                    }
                     try { $proc.Kill() } catch { $null = $_ }
                 } else {
                     $executed = ($proc.ExitCode -eq 0)
+                    if ($executed -and $Json -and $stdOutTask) {
+                        return $stdOutTask.GetAwaiter().GetResult().Trim()
+                    }
                 }
             }
         } catch {
-            Write-Host "  [!] Ookla Speedtest CLI calistirma hatasi: $($_.Exception.Message)" -ForegroundColor Yellow
+            if (-not $Json) {
+                Write-Host "  [!] Ookla Speedtest CLI calistirma hatasi: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
         } finally {
             if ($proc) { $proc.Dispose() }
         }
     }
 
     if (-not $executed) {
+        if ($Json) {
+            $fallbackRes = hiz-capraz -OoklaOnly -Json
+            return ($fallbackRes | ConvertTo-Json -Depth 6)
+        }
         Write-Host "  [*] Ookla CLI bulunamadi veya tamamlanamadi; 5 motorlu capraz ag ve hiz testine (hiz-capraz) devrediliyor..." -ForegroundColor Cyan
         hiz-capraz
     }

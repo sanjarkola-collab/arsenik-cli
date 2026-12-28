@@ -341,6 +341,44 @@ Record-TestResult -TestId "ADV-PLUGIN-01" `
     -Passed $plugAdvOk `
     -Details $plugAdvMsg
 
+# ----------------------------------------------------------------------
+# 9. ADVERSARIAL STRESS: ZERO-PROCESS GIT MERGE/REBASE STATE BADGES
+# ----------------------------------------------------------------------
+$gitStateOk = $true
+$gitStateMsg = 'MERGE_HEAD and rebase-merge states detected cleanly without spawning git.exe'
+$tmpGitRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('ArsenikGitState_' + [System.Guid]::NewGuid().ToString('N'))
+try {
+    $gitDir = Join-Path $tmpGitRoot '.git'
+    $null = New-Item -ItemType Directory -Path $gitDir -Force
+    [System.IO.File]::WriteAllText((Join-Path $gitDir 'HEAD'), "ref: refs/heads/feat-x`n", [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText((Join-Path $gitDir 'MERGE_HEAD'), "0123456789abcdef0123456789abcdef01234567`n", [System.Text.UTF8Encoding]::new($false))
+    Push-Location -LiteralPath $tmpGitRoot
+    try {
+        $brMerge = Get-ArsenikGitBranch
+        Remove-Item -LiteralPath (Join-Path $gitDir 'MERGE_HEAD') -Force
+        $null = New-Item -ItemType Directory -Path (Join-Path $gitDir 'rebase-merge') -Force
+        $brRebase = Get-ArsenikGitBranch
+    } finally {
+        Pop-Location
+    }
+    if ($brMerge -ne 'feat-x|MERGING' -or $brRebase -ne 'feat-x|REBASING') {
+        $gitStateOk = $false
+        $gitStateMsg = "Unexpected Git badges: merge='$brMerge', rebase='$brRebase'"
+    }
+} catch {
+    $gitStateOk = $false
+    $gitStateMsg = $_.Exception.Message
+} finally {
+    if (Test-Path -LiteralPath $tmpGitRoot) {
+        Remove-Item -LiteralPath $tmpGitRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+Record-TestResult -TestId "ADV-GIT-02" `
+    -Description "Zero-Process Git MERGE/REBASE State Detection" `
+    -Category "Terminal UI" `
+    -Passed $gitStateOk `
+    -Details $gitStateMsg
+
 $passedCount = @($results | Where-Object Status -eq 'PASS').Count
 $failedCount = @($results | Where-Object Status -eq 'FAIL').Count
 

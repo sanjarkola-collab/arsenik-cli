@@ -8,7 +8,7 @@
 [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
 param()
 
-if ($global:ArsenikProfileLoaded) { return }
+if ((Test-Path -LiteralPath 'Variable:\global:ArsenikProfileLoaded') -and $global:ArsenikProfileLoaded) { return }
 $global:ArsenikProfileLoaded = $true
 
 # -- 2. Silent Diagnostic Ring Buffer (Last 200 events, inspected via kaantrace)
@@ -279,6 +279,19 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                 Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward
                 Set-PSReadLineKeyHandler -Key DownArrow -Function HistorySearchForward
                 Set-PSReadLineKeyHandler -Chord 'Ctrl+z' -Function Undo
+                Set-PSReadLineKeyHandler -Chord 'Alt+LeftArrow' -Function BackwardWord
+                Set-PSReadLineKeyHandler -Chord 'Alt+RightArrow' -Function NextWord
+                Set-PSReadLineKeyHandler -Chord 'Ctrl+Backspace' -Function BackwardKillWord
+
+                # Secret-leak history guard (zero startup cost, OnIdle)
+                try {
+                    Set-PSReadLineOption -AddToHistoryHandler {
+                        param([string]$line)
+                        if ([string]::IsNullOrWhiteSpace($line)) { return $false }
+                        $secretRx = '(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z\-_]{20,}|(?i)(?:password|apikey|api_key|secret|token)\s*[:=]\s*\S+|(?i)ConvertTo-SecureString\s+.*-AsPlainText)'
+                        return (-not [regex]::IsMatch($line, $secretRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
+                    } -ErrorAction Stop
+                } catch { $null = $_ }
 
                 $esc = [char]0x1b
                 try {
@@ -307,6 +320,9 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                             Set-PSReadLineOption -PredictionSource History -PredictionViewStyle ListView -ErrorAction SilentlyContinue
                         } catch { $null = $_ }
                     }
+                    try {
+                        Set-PSReadLineKeyHandler -Key F2 -Function SwitchPredictionView -ErrorAction Stop
+                    } catch { $null = $_ }
                 }
 
                 # fzf Ctrl+R Interactive Deduplicated History Search
@@ -584,6 +600,7 @@ function global:Invoke-ArsenikLazy {
 $global:ArsenikStubs = @{
     'core'     = @(
         'which', 'touch', 'grep', 'Format-KaanProfileSize', 'venv', 'arsenik-doktor',
+        'profil-bench', 'env-bul', 'git-ozet',
         'gs', 'ga', 'gcommit', 'gp', 'gl', 'gd', 'gb', 'gco', 'gundo',
         'Get-KaanProfileRoot', 'Get-KaanUtilRoot', 'Test-KaanProfileElevated', 'Import-KaanProfileFunction', 'Get-KaanProfileShellFolder'
     )
@@ -593,7 +610,7 @@ $global:ArsenikStubs = @{
         'donanim-guncelle', 'driver-liste', 'driverguncelle', 'sistem-saglik', 'otokapat', 'iptalkapat', 'temizle', 'wau'
     )
     'network'  = @(
-        'bufferbloat', 'hiz-capraz', 'speedtest', 'librespeed', 'pingzero',
+        'bufferbloat', 'hiz-capraz', 'hiz-profil', 'speedtest', 'librespeed', 'pingzero',
         'fast', 'dnstest', 'dnsleak', 'nextdns-durum', 'flushdns',
         'ports', 'killport', 'findport',
         'myip',
@@ -612,6 +629,9 @@ function global:grep { if ($MyInvocation.ExpectingInput) { $input | Invoke-Arsen
 function global:Format-KaanProfileSize { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'Format-KaanProfileSize' $args } else { Invoke-ArsenikLazy 'core' 'Format-KaanProfileSize' $args } }
 function global:venv { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'venv' $args } else { Invoke-ArsenikLazy 'core' 'venv' $args } }
 function global:arsenik-doktor { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'arsenik-doktor' $args } else { Invoke-ArsenikLazy 'core' 'arsenik-doktor' $args } }
+function global:profil-bench { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'profil-bench' $args } else { Invoke-ArsenikLazy 'core' 'profil-bench' $args } }
+function global:env-bul { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'env-bul' $args } else { Invoke-ArsenikLazy 'core' 'env-bul' $args } }
+function global:git-ozet { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'git-ozet' $args } else { Invoke-ArsenikLazy 'core' 'git-ozet' $args } }
 function global:gs { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'gs' $args } else { Invoke-ArsenikLazy 'core' 'gs' $args } }
 function global:ga { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'ga' $args } else { Invoke-ArsenikLazy 'core' 'ga' $args } }
 function global:gcommit { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'core' 'gcommit' $args } else { Invoke-ArsenikLazy 'core' 'gcommit' $args } }
@@ -647,6 +667,7 @@ function global:temizle { if ($MyInvocation.ExpectingInput) { $input | Invoke-Ar
 function global:wau { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'system' 'wau' $args } else { Invoke-ArsenikLazy 'system' 'wau' $args } }
 function global:bufferbloat { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'bufferbloat' $args } else { Invoke-ArsenikLazy 'network' 'bufferbloat' $args } }
 function global:hiz-capraz { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'hiz-capraz' $args } else { Invoke-ArsenikLazy 'network' 'hiz-capraz' $args } }
+function global:hiz-profil { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'hiz-profil' $args } else { Invoke-ArsenikLazy 'network' 'hiz-profil' $args } }
 function global:speedtest { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'speedtest' $args } else { Invoke-ArsenikLazy 'network' 'speedtest' $args } }
 function global:librespeed { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'librespeed' $args } else { Invoke-ArsenikLazy 'network' 'librespeed' $args } }
 function global:pingzero { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'network' 'pingzero' $args } else { Invoke-ArsenikLazy 'network' 'pingzero' $args } }
@@ -744,11 +765,22 @@ function global:Get-ArsenikGitBranch {
         if ([System.IO.File]::Exists($headFile)) {
             try {
                 $head = [System.IO.File]::ReadAllText($headFile).Trim()
+                $branchName = $null
                 if ($head -match '^ref:\s*refs/heads/(.+)$') {
-                    return $matches[1].Trim()
+                    $branchName = $matches[1].Trim()
+                } elseif ($head.Length -ge 7) {
+                    $branchName = $head.Substring(0, 7)
                 }
-                if ($head.Length -ge 7) {
-                    return $head.Substring(0, 7)
+                if ($branchName) {
+                    $gitState = ''
+                    if ([System.IO.File]::Exists([System.IO.Path]::Combine($gitPath, 'MERGE_HEAD'))) {
+                        $gitState = '|MERGING'
+                    } elseif ([System.IO.Directory]::Exists([System.IO.Path]::Combine($gitPath, 'rebase-merge')) -or [System.IO.Directory]::Exists([System.IO.Path]::Combine($gitPath, 'rebase-apply'))) {
+                        $gitState = '|REBASING'
+                    } elseif ([System.IO.File]::Exists([System.IO.Path]::Combine($gitPath, 'CHERRY_PICK_HEAD'))) {
+                        $gitState = '|CHERRY'
+                    }
+                    return "$branchName$gitState"
                 }
             } catch { $null = $_ }
         }
@@ -869,8 +901,12 @@ function global:prompt {
         "$cRed$cBold$exitHint$sChevron$cReset"
     }
 
+    $oscCwd = ''
+    if ($env:WT_SESSION -and -not [Console]::IsOutputRedirected -and $ExecutionContext.SessionState.Path.CurrentLocation.Provider.Name -eq 'FileSystem') {
+        $oscCwd = "$e]9;9;$loc$e\"
+    }
     $global:LASTEXITCODE = $lastExit
-    return "$adminBadge$cCyan$cBold$compactPath$cReset$gitSegment$venvSegment$durSegment $statusChevron "
+    return "$oscCwd$adminBadge$cCyan$cBold$compactPath$cReset$gitSegment$venvSegment$durSegment $statusChevron "
 }
 
 # -- 10. Interactive Categorized Help HUD (Delegated to help subsystem)

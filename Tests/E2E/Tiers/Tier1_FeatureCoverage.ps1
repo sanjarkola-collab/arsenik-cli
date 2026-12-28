@@ -2259,3 +2259,82 @@ Describe 'Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance
         Assert-Match -Actual $result.StdOut -Pattern 'PLUGIN_VALIDATE_OK:True'
     }
 }
+
+# Feature 30: Speedtest v3.5 Profiles, History -Json & Profile Utilities (profil-bench, env-bul, git-ozet)
+Describe 'Feature 30: Speedtest v3.5 Profiles & Modern Profile Utilities' -Tier 1 -Feature 'Speedtest-Profile-V35' {
+    It 'F30.1: Show-ArsenikSpeedHistory -Json returns structured stats and exports CSV under StrictMode' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('ars_hist_v35_' + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpDir -Force
+            try {
+                $histFile = Join-Path $tmpDir 'hist.jsonl'
+                $csvFile = Join-Path $tmpDir 'hist.csv'
+                $lines = @(
+                    '{"Timestamp":"2026-12-27T10:00:00Z","Mode":"Oyun","DownloadMbps":400.0,"UploadMbps":40.0,"PingMs":12.0,"Grade":"A+"}'
+                    '{"Timestamp":"2026-12-28T10:00:00Z","Mode":"Oyun","DownloadMbps":600.0,"UploadMbps":60.0,"PingMs":8.0,"Grade":"A"}'
+                )
+                [IO.File]::WriteAllLines($histFile, $lines, [Text.UTF8Encoding]::new($false))
+                $j = Show-ArsenikSpeedHistory -HistoryPath $histFile -CsvExportPath $csvFile -Json | ConvertFrom-Json
+                $csvOk = (Test-Path -LiteralPath $csvFile -PathType Leaf) -and (@(Import-Csv -LiteralPath $csvFile).Count -eq 2)
+                $emptyJ = Show-ArsenikSpeedHistory -HistoryPath (Join-Path $tmpDir 'missing.jsonl') -Json | ConvertFrom-Json
+                $ok = ($j.Count -eq 2 -and [double]$j.Download.Avg -eq 500.0 -and [double]$j.Ping.Min -eq 8.0 -and $j.GradeDistribution.'A+' -eq 1 -and $csvOk -and $emptyJ.Count -eq 0)
+                Write-Output ('HIST_JSON_V35_OK:' + $ok)
+            } finally {
+                if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'HIST_JSON_V35_OK:True'
+    }
+
+    It 'F30.2: env-bul -Json redacts secret env vars and detects dead PATH entries cleanly' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            $savedSecret = $env:ARSENIK_DUMMY_TOKEN
+            $env:ARSENIK_DUMMY_TOKEN = 'should_never_leak_12345'
+            try {
+                $ev = env-bul 'ARSENIK_DUMMY_TOKEN' -Json | ConvertFrom-Json
+                $pv = env-bul -PathOnly -Json | ConvertFrom-Json
+                $redactedOk = ($ev.EnvCount -eq 1 -and $ev.Variables[0].Redacted -eq $true -and $ev.Variables[0].Value -eq '<REDACTED>')
+                $pathOk = ($pv.PathOnly -eq $true -and $pv.PathCount -ge 1)
+                Write-Output ('ENV_BUL_OK:' + ($redactedOk -and $pathOk))
+            } finally {
+                if ($null -eq $savedSecret) { Remove-Item -LiteralPath 'env:ARSENIK_DUMMY_TOKEN' -ErrorAction SilentlyContinue } else { $env:ARSENIK_DUMMY_TOKEN = $savedSecret }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'ENV_BUL_OK:True'
+    }
+
+    It 'F30.3: git-ozet -Json works in-repo and non-repo and profil-bench -Iterations 1 -Json returns SLA report' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            Push-Location -LiteralPath $env:ARSENIK_TEST_ROOT
+            try {
+                $gIn = git-ozet -Json | ConvertFrom-Json
+            } finally { Pop-Location }
+            $tmpEmpty = Join-Path ([IO.Path]::GetTempPath()) ('ars_nogit_' + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpEmpty -Force
+            Push-Location -LiteralPath $tmpEmpty
+            try {
+                $gOut = git-ozet -Json | ConvertFrom-Json
+            } finally {
+                Pop-Location
+                Remove-Item -LiteralPath $tmpEmpty -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            $pb = profil-bench -Iterations 1 -Json | ConvertFrom-Json
+            $ok = ($gIn.InGitRepo -eq $true -and -not [string]::IsNullOrWhiteSpace($gIn.Branch) -and $gOut.InGitRepo -eq $false -and $pb.Iterations -eq 1 -and $pb.TargetSlaMs -in @(100, 200))
+            Write-Output ('GIT_BENCH_OK:' + $ok)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'GIT_BENCH_OK:True'
+    }
+}
