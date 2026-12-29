@@ -51,6 +51,9 @@ $ps5InProcRuns = @()
 $repoRootPS5 = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell' }
 $profilePS5 = Join-Path $repoRootPS5 'Microsoft.PowerShell_profile.ps1'
 
+# Warmup spawn (unmeasured) to eliminate cold-cache / AV first-trial spikes on CI runners
+$null = Measure-ProcessExecution -FilePath 'powershell.exe' -Arguments '-NoLogo -NonInteractive -InputFormat Text -Command exit'
+
 for ($i = 1; $i -le $Iterations; $i++) {
     # A. Baseline (-NoProfile)
     $resBase = Measure-ProcessExecution -FilePath 'powershell.exe' -Arguments '-NoLogo -NoProfile -NonInteractive -InputFormat Text -Command exit'
@@ -80,6 +83,9 @@ $ps7InProcRuns = @()
 
 $ps7DocCand = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PowerShell\Microsoft.PowerShell_profile.ps1'
 $profilePS7 = if (Test-Path -LiteralPath $ps7DocCand) { $ps7DocCand } else { Join-Path $repoRootPS5 'ps7\Microsoft.PowerShell_profile.ps1' }
+
+# Warmup spawn (unmeasured) to eliminate cold-cache / AV first-trial spikes on CI runners
+$null = Measure-ProcessExecution -FilePath 'pwsh.exe' -Arguments '-NoLogo -NonInteractive -Command exit'
 
 for ($i = 1; $i -le $Iterations; $i++) {
     # A. Baseline (-NoProfile)
@@ -137,6 +143,6 @@ Write-Host " BENCHMARK SUMMARY & SLA AUDIT (< 200 ms SLA)" -ForegroundColor Cyan
 Write-Host "======================================================================" -ForegroundColor Cyan
 
 $summaryTable = @($statPS5, $statPS7)
-$summaryTable | Format-Table Platform, AvgBaselineMs, AvgLoadedMs, NetOverheadMs, AvgInProcMs, TargetSlaMs, SlaStatus -AutoSize
+$summaryTable | Format-Table Platform, AvgBaselineMs, AvgLoadedMs, NetOverheadMs, AvgInProcMs, TargetSlaMs, SlaStatus -AutoSize | Out-Host
 
 return $summaryTable

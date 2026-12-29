@@ -20,6 +20,8 @@ Tüm önemli değişiklikler bu dosyada belgelenir.
 
 ### Düzeltilenler
 - `Microsoft.PowerShell_profile.ps1`: Downstream AST senkronizasyonu ve `Set-StrictMode -Version Latest` uyumu için `mkcd` ve `fz` fonksiyonlarına `[CmdletBinding()]` eklendi; `view`, `tree`, `fz`, `ep` ve `prompt` içindeki `script:` / `global:` önbellek değişkenleri güvenli okuma ile korundu.
+- `subsystems/core.ps1`: Windows PowerShell 5.1'de virgüllü argüman listelerinin iç içe `object[]` olarak bağlanmasını çözmek için `touch` içinde `ForEach-Object { $_ }` düzleştirmesi eklendi (`F32.4` pozitif/negatif regresyon testi ile doğrulandı).
+- `Tests/Benchmark_M1_ColdStartup.ps1` & `.github/workflows/ci.yml`: `Format-Table` çıktısının dönüş hattını (`return $summaryTable`) kirletmesi `| Out-Host` ile giderildi, ölçüm öncesi 1'er warmup başlatması eklendi ve CI'da `SlaStatus` filtresi + `Install-ArsenikProfile.ps1 -DryRun` adımı eklendi.
 
 ## [v1.2.0] - 2026-12-29
 

@@ -2523,4 +2523,27 @@ Describe 'Feature 32: Modular Speedtest, CompareLast, Report Export & otokapat -
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'JSON7_OK:True'
     }
+
+    It 'F32.4: touch handles comma-list bracket filenames and warns on non-FileSystem drives under StrictMode' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('ars_touch_e2e_' + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpDir -Force
+            try {
+                touch (Join-Path $tmpDir 'a[1].txt'), (Join-Path $tmpDir 'b.txt')
+                touch (Join-Path $tmpDir 'c.txt') (Join-Path $tmpDir 'd.txt')
+                $files = @(Get-ChildItem -LiteralPath $tmpDir -Name | Sort-Object) -join ','
+                $warnText = (touch 'Env:\nonexistent_arsenik_touch' 3>&1 | Out-String)
+                $envCreated = Test-Path -LiteralPath 'Env:\nonexistent_arsenik_touch'
+                $ok = ($files -eq 'a[1].txt,b.txt,c.txt,d.txt' -and $warnText -match 'yalniz dosya sisteminde calisir' -and (-not $envCreated))
+                Write-Output ('TOUCH_E2E_OK:' + $ok)
+            } finally {
+                if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'TOUCH_E2E_OK:True'
+    }
 }
