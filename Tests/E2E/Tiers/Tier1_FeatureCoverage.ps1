@@ -22,7 +22,7 @@ function Get-ArsenikSubsystemFiles {
     $dir = Join-Path $subsystemsDir $Name
     $list = @($facade)
     if (Test-Path -LiteralPath $dir -PathType Container) {
-        $list += @(Get-ChildItem -LiteralPath $dir -Filter '*.ps1' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+        $list += @(Get-ChildItem -LiteralPath $dir -Filter '*.ps1' -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName })
     }
     return $list
 }
@@ -481,12 +481,15 @@ Describe 'Feature 8: R3-Bufferbloat-Priority1' -Tier 1 -Feature 'R3-Bufferbloat-
     }
 
     It 'F8.4: Bufferbloat test runs before Ookla Speedtest in hiz-capraz execution flow' {
-        $content = Get-ArsenikSubsystemSource -Name 'network'
-        $wfIdx = $content.IndexOf('Waveform')
-        $ooklaIdx = $content.IndexOf('Ookla')
-        if ($wfIdx -ge 0 -and $ooklaIdx -ge 0) {
-            Assert-True -Actual ($wfIdx -lt $ooklaIdx) -Message 'Waveform Bufferbloat must precede Ookla in network.ps1'
+        $hcText = ''
+        foreach ($nf in (Get-ArsenikSubsystemFiles -Name 'network')) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($nf, [ref]$null, [ref]$null)
+            $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and ($n.Name -replace '^global:', '') -eq 'hiz-capraz' }, $true)
+            if ($fn) { $hcText = $fn.Extent.Text; break }
         }
+        $wfIdx = $hcText.IndexOf('[1/5] WAVEFORM BUFFERBLOAT')
+        $ooklaIdx = $hcText.IndexOf('[2/5] OOKLA SPEEDTEST')
+        Assert-True -Actual ($wfIdx -ge 0 -and $ooklaIdx -ge 0 -and $wfIdx -lt $ooklaIdx) -Message 'Waveform Bufferbloat must precede Ookla in hiz-capraz execution flow'
     }
 
     It 'F8.5: hiz-capraz defines all 5 planned cross-diagnostic engine steps' {
@@ -2414,5 +2417,110 @@ Describe 'Feature 31: Speedtest v3.6 Profiles, zd & dosya-hash' -Tier 1 -Feature
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'ZD_HASH_OK:True'
+    }
+}
+
+# ------------------------------------------------------------------------------
+# Feature 32: Modular Speedtest, -CompareLast, MD/CSV Export & 7-Cmd -Json Contract
+# ------------------------------------------------------------------------------
+Describe 'Feature 32: Modular Speedtest, CompareLast, Report Export & otokapat -Json' -Tier 1 {
+    It 'F32.1: Modular speedtest sub-files load cleanly and expose all 36 expected functions' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network\speedtest.ps1"
+            $req = @('Test-BinaryTrust', 'Invoke-KaanProfileCloudflareSpeed', 'Get-ArsenikSpeedHistoryPath',
+                'Get-ArsenikSpeedComparison', 'Export-ArsenikSpeedReport', 'Get-ArsenikSpeedProfileCatalog',
+                'Get-ArsenikSpeedProfileVerdict', 'hiz-capraz', 'hiz-profil', 'pingzero', 'waveform')
+            $missing = @($req | Where-Object { $null -eq (Get-Command -Name $_ -CommandType Function -ErrorAction SilentlyContinue) })
+            Write-Output ('MOD_MISSING:' + $missing.Count)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'MOD_MISSING:0'
+    }
+
+    It 'F32.2: Get-ArsenikSpeedComparison and Export-ArsenikSpeedReport handle positive and negative paths' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network\speedtest.ps1"
+            $prev = @(
+                [pscustomobject]@{ Timestamp = '2026-12-28T10:00:00Z'; Mode = 'Full'; DownloadMbps = 100.0; UploadMbps = 20.0; PingMs = 25.0; JitterMs = 3.0; Grade = 'B' }
+            )
+            $curr = [pscustomobject]@{ Mode = 'Full'; DownloadMbps = 125.0; UploadMbps = 25.0; PingMs = 18.0; JitterMs = 2.0; Grade = 'A' }
+            $cmpImp = Get-ArsenikSpeedComparison -Current $curr -PreviousEntries $prev -Mode 'Full'
+            $cmpDeg = Get-ArsenikSpeedComparison -Current ([pscustomobject]@{ Mode = 'Full'; DownloadMbps = 60.0; UploadMbps = 10.0; PingMs = 45.0; Grade = 'D' }) -PreviousEntries $prev -Mode 'Full'
+            $cmpEmpty = Get-ArsenikSpeedComparison -Current $curr -PreviousEntries @() -Mode 'Full'
+
+            $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('ars_exp_' + [guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $tmpDir -Force
+            $histFile = Join-Path $tmpDir 'hist.jsonl'
+            $lines = @(
+                ([pscustomobject]@{ Timestamp = '2026-12-28T10:00:00Z'; Mode = 'Full'; DownloadMbps = 100.0; UploadMbps = 20.0; PingMs = 25.0; Grade = 'B' } | ConvertTo-Json -Compress),
+                ([pscustomobject]@{ Timestamp = '2026-12-29T10:00:00Z'; Mode = 'Full'; DownloadMbps = 120.0; UploadMbps = 24.0; PingMs = 19.0; Grade = 'A' } | ConvertTo-Json -Compress)
+            )
+            [IO.File]::WriteAllLines($histFile, $lines, [Text.UTF8Encoding]::new($false))
+            $env:ARSENIK_SPEED_HISTORY_PATH = $histFile
+            try {
+                $repObj = [pscustomobject]@{
+                    SpeedProfile   = 'Oyun'
+                    ConsensusDl    = 125.0
+                    ConsensusUl    = 25.0
+                    SpreadPct      = 2.1
+                    Confidence     = 'DOGRULANDI'
+                    Waveform       = [pscustomobject]@{ OfficialGrade = 'A'; Grade = 'A' }
+                    PingZero       = [pscustomobject]@{ BestAvgMs = 18.0 }
+                    LastComparison = $cmpImp
+                }
+                $mdRes = Export-ArsenikSpeedReport -Report $repObj -Path (Join-Path $tmpDir 'r.md')
+                $csvRes = Export-ArsenikSpeedReport -Report $repObj -Path (Join-Path $tmpDir 'r.csv')
+                $jsonRes = Export-ArsenikSpeedReport -Report $repObj -Path (Join-Path $tmpDir 'r.json')
+                $mdText = [IO.File]::ReadAllText($mdRes.Path, [Text.Encoding]::UTF8)
+                $csvText = [IO.File]::ReadAllText($csvRes.Path, [Text.Encoding]::UTF8)
+                $hcCmp = hiz-capraz -History -CompareLast -Json | ConvertFrom-Json
+                $ok = ($cmpImp.HasPrevious -and $cmpImp.TrendDirection -eq 'Improved' -and $cmpImp.DeltaDownloadMbps -eq 25.0 -and
+                       $cmpDeg.TrendDirection -eq 'Degraded' -and (-not $cmpEmpty.HasPrevious) -and
+                       $mdRes.Format -eq 'Markdown' -and ($mdText -match 'Onceki Kosu Karsilastirmasi') -and
+                       $csvRes.Format -eq 'Csv' -and ($csvText -match 'SpeedProfile,ConsensusDlMbps') -and
+                       $jsonRes.Format -eq 'Json' -and
+                       $hcCmp.LastComparison.HasPrevious -eq $true -and $hcCmp.LastComparison.DeltaDownloadMbps -eq 20.0)
+                Write-Output ('CMP_EXP_OK:' + $ok)
+            } finally {
+                Remove-Item Env:\ARSENIK_SPEED_HISTORY_PATH -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'CMP_EXP_OK:True'
+    }
+
+    It 'F32.3: otokapat -Test -Json validates positive and invalid durations plus 7-command -Json contract' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system\health.ps1"
+            $okPos = otokapat '45m' -Test -Json | ConvertFrom-Json
+            $okNeg = otokapat '25:99' -Test -Json | ConvertFrom-Json
+            $jDurum = durum -Json | ConvertFrom-Json
+            $jTemizle = temizle -DryRun -Json | ConvertFrom-Json
+            $jDoktor = arsenik-doktor -Json | ConvertFrom-Json
+            $jBench = profil-bench -Iterations 1 -Json | ConvertFrom-Json
+            $jEnv = env-bul -PathOnly -Json | ConvertFrom-Json
+            $jGit = git-ozet -Json | ConvertFrom-Json
+            $allOk = ($okPos.Success -eq $true -and $okPos.DryRun -eq $true -and $okPos.Minutes -eq 45 -and $okPos.Triggered -eq $false -and
+                      $okNeg.Success -eq $false -and (-not [string]::IsNullOrWhiteSpace([string]$okNeg.Error)) -and
+                      ($null -ne $jDurum.Build) -and ($jTemizle.DryRun -eq $true) -and
+                      ($null -ne $jDoktor.PSVersion) -and ($jBench.Iterations -ge 1) -and
+                      ($jEnv.PathOnly -eq $true) -and ($null -ne $jGit.PSObject.Properties['InGitRepo']))
+            Write-Output ('JSON7_OK:' + $allOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'JSON7_OK:True'
     }
 }

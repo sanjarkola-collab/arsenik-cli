@@ -113,6 +113,20 @@ jobs:
         run: |
           & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2,3 -Engine Both
 
+      - name: Run Cold Startup SLA Benchmark
+        shell: powershell
+        run: |
+          $results = @(& .\Tests\Benchmark_M1_ColdStartup.ps1 -Iterations 5)
+          if ($results.Count -lt 2) {
+            throw "Benchmark did not return both PS 5.1 and PS 7+ results."
+          }
+          foreach ($row in $results) {
+            if ($row.SlaStatus -ne 'PASS') {
+              Write-Host "::error::Cold startup SLA exceeded on $($row.Platform): Net=$($row.NetOverheadMs)ms InProc=$($row.AvgInProcMs)ms (target < $($row.TargetSlaMs)ms)"
+              exit 1
+            }
+          }
+
   nightly-tier4:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_tier4 == true)
     runs-on: windows-latest

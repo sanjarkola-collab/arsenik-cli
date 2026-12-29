@@ -2,7 +2,26 @@
 
 Tüm önemli değişiklikler bu dosyada belgelenir.
 
-## [v1.2.0] - 2026-12-29 (Yayın Onayı Bekliyor)
+## [v1.3.0] - 2026-12-29
+
+### Eklenenler
+- **Modüler Speedtest Mimarisi** (`subsystems/network/speedtest/`):
+  - Tek parça `speedtest.ps1` (213.7 KB, 34 fonksiyon) soğuk başlatma SLA'sı korunarak 4 uyumlu alt modüle ayrıldı: `core.ps1` (11 fonksiyon), `engines.ps1` (9 fonksiyon), `history.ps1` (5 fonksiyon), `profiles.ps1` (11 fonksiyon) + ince `speedtest.ps1` yükleyici.
+- **Karşılaştırma & Çoklu Format Raporlama** (`subsystems/network/speedtest/{history,profiles}.ps1`):
+  - `Get-ArsenikSpeedComparison`: Ağ çağrısı gerektirmeyen deterministik önceki koşu fark/trend analizörü (`DeltaDownloadMbps`, `DeltaUploadMbps`, `DeltaPingMs`, `TrendDirection`: `Improved`/`Stable`/`Degraded`/`Unknown`, sparkline).
+  - `Export-ArsenikSpeedReport`: `Json`, `Markdown` (tablolu rapor) ve RFC-4180 `Csv` dışa aktarım desteği.
+  - `hiz-capraz` & `hiz-profil`: `-CompareLast` (canlı ve `-History -CompareLast` çevrimdışı mod) ve `-ExportFormat Auto|Json|Markdown|Csv` parametreleri eklendi.
+- **Birleşik `-Json` CLI Sözleşmesi** (`subsystems/system/health.ps1`):
+  - `otokapat` komutuna `-Json` desteği eklendi (geçerli süre pozitif ve geçersiz saat negatif yolları dahil); 7 temel CLI komutunun tamamı (`durum`, `temizle -DryRun`, `otokapat -Test`, `arsenik-doktor`, `profil-bench`, `env-bul`, `git-ozet`) `Set-StrictMode -Version Latest` altında doğrulandı.
+- **CI/CD & Test Güçlendirmesi**:
+  - `.github/workflows/release.yml` PSScriptAnalyzer kapısı `ci.yml` ile eşitlendi (`-Settings ./lint/PSScriptAnalyser.ps1 -Recurse`, `warningCeiling = 0`).
+  - `.github/workflows/ci.yml` içine `Benchmark_M1_ColdStartup.ps1 -Iterations 5` soğuk başlatma SLA kapısı eklendi.
+  - `Tier1_FeatureCoverage.ps1`: `F32.1–F32.3` modüler yükleme, `-CompareLast`, Markdown/CSV dışa aktarım ve 7 komut `-Json` sözleşme testleri eklendi.
+
+### Düzeltilenler
+- `Microsoft.PowerShell_profile.ps1`: Downstream AST senkronizasyonu ve `Set-StrictMode -Version Latest` uyumu için `mkcd` ve `fz` fonksiyonlarına `[CmdletBinding()]` eklendi; `view`, `tree`, `fz`, `ep` ve `prompt` içindeki `script:` / `global:` önbellek değişkenleri güvenli okuma ile korundu.
+
+## [v1.2.0] - 2026-12-29
 
 ### Eklenenler
 - **Speedtest v3.6 Profil Motoru** (`subsystems/network/speedtest.ps1`):

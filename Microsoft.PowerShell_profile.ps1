@@ -103,13 +103,15 @@ function global:la {
 $script:ArsenikBatExe = $null
 $script:ArsenikBatChecked = $false
 function global:view {
-    if (-not $script:ArsenikBatChecked) {
+    $batChecked = [bool](Get-Variable -Name 'ArsenikBatChecked' -Scope Script -ValueOnly -ErrorAction Ignore)
+    if (-not $batChecked) {
         $script:ArsenikBatChecked = $true
         $cmd = Get-Command bat.exe -ErrorAction SilentlyContinue
         if ($cmd) { $script:ArsenikBatExe = $cmd.Source }
     }
-    if ($script:ArsenikBatExe) {
-        & $script:ArsenikBatExe --style=numbers,changes --paging=auto @args
+    $batExe = Get-Variable -Name 'ArsenikBatExe' -Scope Script -ValueOnly -ErrorAction Ignore
+    if ($batExe) {
+        & $batExe --style=numbers,changes --paging=auto @args
     } else {
         Get-Content @args
     }
@@ -136,19 +138,22 @@ function global:chrome {
 
 # Modern QoL Helpers (Zero startup cost; tools lazy-resolved on first call)
 function global:mkcd {
+    [CmdletBinding()]
     param([Parameter(Mandatory = $true, Position = 0)][string]$Path)
     $null = New-Item -ItemType Directory -Path $Path -Force
     Set-Location -LiteralPath $Path
 }
 
 function global:tree {
-    if (-not $script:ArsenikEzaChecked) {
+    $ezaChecked = [bool](Get-Variable -Name 'ArsenikEzaChecked' -Scope Script -ValueOnly -ErrorAction Ignore)
+    if (-not $ezaChecked) {
         $script:ArsenikEzaChecked = $true
         $cmd = Get-Command eza.exe -ErrorAction SilentlyContinue
         if ($cmd) { $script:ArsenikEzaExe = $cmd.Source }
     }
-    if ($script:ArsenikEzaExe) {
-        & $script:ArsenikEzaExe --tree --icons --level=3 @args
+    $ezaExe = Get-Variable -Name 'ArsenikEzaExe' -Scope Script -ValueOnly -ErrorAction Ignore
+    if ($ezaExe) {
+        & $ezaExe --tree --icons --level=3 @args
     } else {
         & tree.com /F /A @args
     }
@@ -157,16 +162,19 @@ function global:tree {
 $script:ArsenikFdExe = $null
 $script:ArsenikFdChecked = $false
 function global:fz {
+    [CmdletBinding()]
     param([Parameter(Position = 0)][string]$Path = '.')
     $fzfCmd = Get-Command fzf.exe -ErrorAction SilentlyContinue
     if (-not $fzfCmd) { Write-Warning 'fzf.exe bulunamadi.'; return }
-    if (-not $script:ArsenikFdChecked) {
+    $fdChecked = [bool](Get-Variable -Name 'ArsenikFdChecked' -Scope Script -ValueOnly -ErrorAction Ignore)
+    if (-not $fdChecked) {
         $script:ArsenikFdChecked = $true
         $fdCmd = Get-Command fd.exe -ErrorAction SilentlyContinue
         if ($fdCmd) { $script:ArsenikFdExe = $fdCmd.Source }
     }
-    $items = if ($script:ArsenikFdExe) {
-        & $script:ArsenikFdExe --hidden --exclude .git --max-depth 5 . $Path
+    $fdExe = Get-Variable -Name 'ArsenikFdExe' -Scope Script -ValueOnly -ErrorAction Ignore
+    $items = if ($fdExe) {
+        & $fdExe --hidden --exclude .git --max-depth 5 . $Path
     } else {
         Get-ChildItem -LiteralPath $Path -Recurse -Depth 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
     }
@@ -180,7 +188,8 @@ function global:fz {
 }
 
 function global:ep {
-    $profFile = if ($global:ArsenikProfileRoot) { Join-Path $global:ArsenikProfileRoot 'Microsoft.PowerShell_profile.ps1' } else { $PROFILE }
+    $profRoot = Get-Variable -Name 'ArsenikProfileRoot' -Scope Global -ValueOnly -ErrorAction Ignore
+    $profFile = if ($profRoot) { Join-Path $profRoot 'Microsoft.PowerShell_profile.ps1' } else { $PROFILE }
     $codeCmd = Get-Command code.cmd, code.exe, code -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($codeCmd) {
         & $codeCmd.Source $profFile
@@ -819,6 +828,7 @@ function global:prompt {
     $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
     $lastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
     if (-not (Test-Path -LiteralPath 'Variable:\global:ArsenikLastHistId')) { $global:ArsenikLastHistId = -1 }
+    if (-not (Test-Path -LiteralPath 'Variable:\global:ArsenikIsAdmin')) { $global:ArsenikIsAdmin = $null }
 
     if ($null -eq $global:ArsenikIsAdmin) {
         $global:ArsenikIsAdmin = try {

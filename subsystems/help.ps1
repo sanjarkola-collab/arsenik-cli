@@ -51,14 +51,14 @@ function global:yardim {
         & $addRow 'temizle'          'Temp/onbellek temizler (-DryRun|-Json|-GeriDonusum)' $t.Amber
         & $addRow 'sistem-saglik'    'Disk, TPM, VT-x, Win11 uyumluluk (-Deep|-Json)' $t.Amber
         & $addRow 'durum'            'CPU, GPU, RAM, disk ve IPv4 ozeti (-Json)' $t.Amber
-        & $addRow 'otokapat <sure>'  'Zaman ayarli kapatma (iptal: iptalkapat)' $t.Amber
+        & $addRow 'otokapat <sure>'  'Zaman ayarli kapatma (-Test|-Json | iptalkapat)' $t.Amber
         & $addRow 'admin / yukselt'  'Yonetici (Admin) terminal/komut baslatir' $t.Amber
         & $addRow 'uptime'           'Sistem, oturum ve terminal suresi (-Json)' $t.Amber
     }
 
     if ($showAg) {
         [void]$sb.AppendLine("`n  $($t.Cyan)$($t.Bold)AG$($t.Reset)")
-        & $addRow 'hiz-capraz'       '5 motorlu test (-Profil|-Quick|-History -Json)' $t.Cyan
+        & $addRow 'hiz-capraz'       '5 motorlu test (-CompareLast|-ExportPath *.md|*.csv)' $t.Cyan
         & $addRow 'hiz-profil'       'Hazir profil: -List | Oyun|Yayin|Toplanti|Tam' $t.Cyan
         & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (-Json | yedek: librespeed)' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan

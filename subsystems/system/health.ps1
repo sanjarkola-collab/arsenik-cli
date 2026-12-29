@@ -422,7 +422,9 @@ function global:otokapat {
         [Parameter(Position = 0, ValueFromRemainingArguments = $true)]
         [string[]]$SureInput,
 
-        [switch]$Test
+        [switch]$Test,
+
+        [switch]$Json
     )
 
     $isSimulation = $Test -or ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference
@@ -433,6 +435,8 @@ function global:otokapat {
         foreach ($arg in $SureInput) {
             if ($arg -match '^-(Test|WhatIf|Confirm)$') {
                 $isSimulation = $true
+            } elseif ($arg -match '^-Json$') {
+                $Json = $true
             } else {
                 $filteredArgs += $arg
             }
@@ -441,7 +445,7 @@ function global:otokapat {
 
     $sureStr = if ($filteredArgs.Count -gt 0) { ($filteredArgs -join " ").Trim() } else { "" }
     if ([string]::IsNullOrWhiteSpace($sureStr)) {
-        if ($isSimulation) {
+        if ($isSimulation -or $Json) {
             $sureStr = "30m"
         } else {
             Write-Host ""
@@ -458,6 +462,18 @@ function global:otokapat {
         $hedefSaat = [int]$Matches[1]
         $hedefDakika = [int]$Matches[2]
         if ($hedefSaat -gt 23 -or $hedefDakika -gt 59) {
+            if ($Json) {
+                return ([ordered]@{
+                    Success    = $false
+                    DryRun     = [bool]$isSimulation
+                    Input      = $sureStr
+                    Minutes    = $null
+                    Seconds    = $null
+                    ShutdownAt = $null
+                    Triggered  = $false
+                    Error      = "Gecersiz saat formati: $sureStr (00:00 - 23:59 arasi giriniz)"
+                } | ConvertTo-Json -Depth 3)
+            }
             Write-Host "  [!] Gecersiz saat formati: $sureStr (00:00 - 23:59 arasi giriniz)" -ForegroundColor Red
             return $false
         }
@@ -478,7 +494,9 @@ function global:otokapat {
         $dakika = [int]$Matches[1]
     }
     else {
-        Write-Host "  [!] Sure formati anlasilamadi ($sureStr), varsayilan 30 dakika uygulaniyor." -ForegroundColor DarkYellow
+        if (-not $Json) {
+            Write-Host "  [!] Sure formati anlasilamadi ($sureStr), varsayilan 30 dakika uygulaniyor." -ForegroundColor DarkYellow
+        }
         $dakika = 30
     }
 
@@ -487,6 +505,18 @@ function global:otokapat {
     $kapanisZamani = (Get-Date).AddMinutes($dakika)
 
     if ($isSimulation) {
+        if ($Json) {
+            return ([ordered]@{
+                Success    = $true
+                DryRun     = $true
+                Input      = $sureStr
+                Minutes    = $dakika
+                Seconds    = $toplamSaniye
+                ShutdownAt = $kapanisZamani.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+                Triggered  = $false
+                ExitCode   = 0
+            } | ConvertTo-Json -Depth 3)
+        }
         Write-ArsenikSection -Title 'OTOKAPAT - TEST / SIMULASYON' -Accent 'Amber'
         Write-ArsenikKV -Key 'Girilen Sure'    -Value $sureStr -ValueColor 'Text'
         Write-ArsenikKV -Key 'Hesaplanan Sure' -Value ("{0} dakika ({1} saniye)" -f $dakika, $toplamSaniye) -ValueColor 'Cyan'
@@ -497,20 +527,34 @@ function global:otokapat {
         return $true
     }
 
+    $global:LASTEXITCODE = 0
+    shutdown.exe /s /t $toplamSaniye /c "Otokapat: Bilgisayariniz kapatilacaktir."
+    $shutdownExit = $LASTEXITCODE
+    $ok = ($shutdownExit -eq 0)
+    if ($Json) {
+        return ([ordered]@{
+            Success    = [bool]$ok
+            DryRun     = $false
+            Input      = $sureStr
+            Minutes    = $dakika
+            Seconds    = $toplamSaniye
+            ShutdownAt = $kapanisZamani.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture)
+            Triggered  = [bool]$ok
+            ExitCode   = $shutdownExit
+        } | ConvertTo-Json -Depth 3)
+    }
+
     Write-ArsenikSection -Title 'OTOKAPAT - ZAMAN AYARLI KAPATMA' -Accent 'Red'
     Write-ArsenikKV -Key 'Girilen Sure'   -Value $sureStr -ValueColor 'Text'
     Write-ArsenikKV -Key 'Kapanis Zamani' -Value ("{0} ({1} dakika sonra)" -f $kapanisZamani.ToString('HH:mm:ss'), $dakika) -ValueColor 'Amber'
-
-    $global:LASTEXITCODE = 0
-    shutdown.exe /s /t $toplamSaniye /c "Otokapat: Bilgisayariniz kapatilacaktir."
-    if ($LASTEXITCODE -eq 0) {
+    if ($ok) {
         Write-ArsenikKV -Key 'Durum' -Value 'Aktif (iptal: iptalkapat)' -ValueColor 'Green'
     } else {
-        Write-ArsenikKV -Key 'Durum' -Value ("Baslatilamadi (Hata kodu: $LASTEXITCODE)") -ValueColor 'Red'
+        Write-ArsenikKV -Key 'Durum' -Value ("Baslatilamadi (Hata kodu: $shutdownExit)") -ValueColor 'Red'
     }
     Write-ArsenikSectionEnd
     Write-Host ''
-    return ($LASTEXITCODE -eq 0)
+    return $ok
 }
 
 function global:iptalkapat {

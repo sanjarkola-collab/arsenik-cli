@@ -13,7 +13,7 @@ Aynı zamanda [`KaanUtil`](https://github.com/sanjarkola-collab/KaanUtil) projes
 
 ## Öne Çıkanlar
 
-- **Anında Açılış (Lazy-Loading & `OnIdle`):** Tüm alt sistemler (`core`, `system/{winget,health,cli-update}`, `network/{diagnostics,dns,speedtest}`, `tools`, `help`, `ui`) yalnızca ilgili komut çağrıldığında yüklenir; PSReadLine, `fzf`, `zoxide`, VT modu ve ortam değişkeni eşitlemesi `PowerShell.OnIdle` olayında sessizce tamamlanır (`PS 5.1 < 100 ms / PS 7+ < 200 ms SLA`).
+- **Anında Açılış (Lazy-Loading & `OnIdle`):** Tüm alt sistemler (`core`, `system/{winget,health,cli-update}`, `network/{diagnostics,dns,speedtest/{core,engines,history,profiles}}`, `tools`, `help`, `ui`) yalnızca ilgili komut çağrıldığında yüklenir; PSReadLine, `fzf`, `zoxide`, VT modu ve ortam değişkeni eşitlemesi `PowerShell.OnIdle` olayında sessizce tamamlanır (`PS 5.1 < 100 ms / PS 7+ < 200 ms SLA`).
 - **Arsenik Night TrueColor HUD:** Tek satırlı, sıfır süreçli `.git/HEAD` okuyuculu, sanal ortam (`venv`/`conda`), `[ADMIN]` rozeti ve son komut süresi göstergeli modern istem (`prompt`).
 - **`hiz-capraz` v3 (Çapraz Hız & Bufferbloat Motoru):**
   1. **Waveform Bufferbloat** (TLS ön-ısıtmalı, 4 paralel akış, yerel ağ geçidi + `1.1.1.1` eşzamanlı ICMP sondalarıyla `Bloat Kaynagi` teşhisi)
@@ -21,7 +21,7 @@ Aynı zamanda [`KaanUtil`](https://github.com/sanjarkola-collab/KaanUtil) projes
   3. **Cloudflare Edge + Otomatik LibreSpeed CLI Yedeği** (PS 5.1 gigabit çoklu akış desteği & HTTP 429 otomatik devri)
   4. **Fast.com (Netflix OCA)** (8 paralel akışlı video CDN & ISP throttling tespiti)
   5. **PingZero** (Paralel ICMP + ICMP engelleyen oyun sunucuları için otomatik **TCP 443** fallback + **P95** gecikme metriği)
-  - Ek olarak **HTTP/2 sonda + HTTP/1.1 çoklu akış izolasyonu** (`SocketsHttpHandler`), saf `.NET` hızlı **IPv4/IPv6 CIDR, tüm aktif ağ geçitleri, IPv4+IPv6 DNS, yerel DNS proxy (`nextdns.exe`), Windows IPv4/IPv6 DoH uç noktaları ve Egress DNS PTR/Protokol/PoP + MTU telemetrisi** (`hiz-capraz` & `myip`), **Konsensus Hız**, motorlar arası **`SpreadPct`** sapması, tüm modlarda birleşik **`Confidence`** skoru, **Fiziksel Hat Verimliliği** (100 Mbps port/kablo tespiti dahil), **4 Senaryo Uygunluk Puanı**, `-Quick`, `-History`, `-ExportPath` desteği.
+  - Ek olarak **HTTP/2 sonda + HTTP/1.1 çoklu akış izolasyonu** (`SocketsHttpHandler`), saf `.NET` hızlı **IPv4/IPv6 CIDR, tüm aktif ağ geçitleri, IPv4+IPv6 DNS, yerel DNS proxy (`nextdns.exe`), Windows IPv4/IPv6 DoH uç noktaları ve Egress DNS PTR/Protokol/PoP + MTU telemetrisi** (`hiz-capraz` & `myip`), **Konsensus Hız**, motorlar arası **`SpreadPct`** sapması, tüm modlarda birleşik **`Confidence`** skoru, **Fiziksel Hat Verimliliği** (100 Mbps port/kablo tespiti dahil), **4 Senaryo Uygunluk Puanı**, `-Quick`, `-History`, `-CompareLast` (önceki koşu delta/trend özeti), `-ExportPath` (`JSON`/`Markdown`/`CSV`) ve `-ExportFormat` desteği.
 - **`guncelle`, `guncelle-full` & `cliguncelle` (Dayanıklı Paket & CLI Güncelleyici):**
   - Yönetici oturumunda kullanıcı kapsamlı (`USER/PORTABLE`) WinGet paketleri için `explorer.exe` birincil token klonlama (`CreateProcessWithTokenW`) ile gerçek de-elevation (`0x8A15007D` / `-1978335107` çözümü), `-Auto`, `-Source`, `-RefreshSources` ve `-TimeoutSeconds` desteği.
   - `guncelle-full` ile sıfır onaylı 4 katmanlı tam güncelleme (Winget + CLI + PS Modülleri + PnP Sürücüler + Defender/WAU + Arsenik CLI Git auto-sync).
@@ -98,14 +98,15 @@ flowchart LR
 | `temizle` | 24 saatten eski güvenli Temp/CrashDump/DNS temizliği (`-GeriDonusum`, `-IncludePrefetch`) |
 | `sistem-saglik` | Disk, SSD TRIM, TPM, SecureBoot, VT-x, sorunlu PnP aygıtı ve durmuş servis panosu (`-Deep`, `-Json`) |
 | `durum` | CPU, GPU, RAM, disk ve IPv4 TrueColor HUD özeti |
-| `otokapat <süre>` | Zaman ayarlı kapatma (`45`, `2 saat`, `01:30`, `-Test` \| iptal: `iptalkapat`) |
+| `otokapat <süre>` | Zaman ayarlı kapatma (`45`, `2 saat`, `01:30`, `-Test`, `-Json` \| iptal: `iptalkapat`) |
 | `admin` / `yukselt` | Yönetici (Admin) terminali veya komutu güvenli `-EncodedCommand` ile başlatır |
 | `uptime` | Sistem, Windows oturumu ve terminal çalışma süresi |
 
 ### Ağ ve Hız (`subsystems/network.ps1`)
 | Komut | Açıklama |
 |---|---|
-| `hiz-capraz` | 5+1 motorlu çapraz hız & Bufferbloat analizi; HTTP/2 sonda + HTTP/1.1 çoklu akış izolasyonu, tam IP/CIDR/DNS/DoH/Proxy & IPv6/MTU telemetrisi, `P95Ms`, `SpreadPct` ve birleşik `Confidence` (`-Quick`, `-History`, `-HistoryCount`, `-LibreSpeedOnly`, `-IncludeLibreSpeed`, `-PingOnly`, `-WaveformOnly`, `-CooldownSec`, `-ExportPath`, `-Json`) |
+| `hiz-capraz` | 5+1 motorlu çapraz hız & Bufferbloat analizi; `-CompareLast`, `-ExportPath *.md\|*.csv\|*.json`, `-ExportFormat`, `-SpeedProfile`, `-Quick`, `-History`, `-Json` |
+| `hiz-profil` | Hazır hız profili çalıştırıcı/kataloğu (`-List`, `-CompareLast`, `-ExportPath`, `-ExportFormat`, `-Json`) |
 | `speedtest` / `librespeed` | Resmi Ookla Speedtest CLI \| Açık kaynak LibreSpeed CLI hız ölçümü |
 | `bufferbloat` / `waveform` | Yük altında gecikme ve Waveform notu (`A+` – `F`) + `Bloat Kaynagi` teşhisi |
 | `pingzero` | Oyun sunucuları (Riot TR, CS2 Viyana/Frankfurt, Blizzard) paralel ICMP + TCP 443 ping/jitter |
