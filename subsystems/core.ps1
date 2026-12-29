@@ -497,7 +497,7 @@ function global:touch {
     )
     process {
         if ($null -eq $Path -or @($Path).Count -eq 0) { return }
-        foreach ($item in @($Path | Where-Object { $null -ne $_ -and [string]$_ -ne '' } | ForEach-Object { if ($_ -is [System.IO.FileSystemInfo]) { $_.FullName } else { [string]$_ } })) {
+        foreach ($item in @($Path | ForEach-Object { $_ } | Where-Object { $null -ne $_ -and [string]$_ -ne '' } | ForEach-Object { if ($_ -is [System.IO.FileSystemInfo]) { $_.FullName } else { [string]$_ } })) {
             $provider = $null
             $drive = $null
             $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($item, [ref]$provider, [ref]$drive)
