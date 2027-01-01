@@ -8,7 +8,7 @@
 [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name kept for backward compatibility.')]
 param()
 
-if ((Test-Path -LiteralPath 'Variable:\global:ArsenikProfileLoaded') -and $global:ArsenikProfileLoaded) { return }
+if ($true -eq $ExecutionContext.SessionState.PSVariable.GetValue('global:ArsenikProfileLoaded')) { return }
 $global:ArsenikProfileLoaded = $true
 
 # -- 2. Silent Diagnostic Ring Buffer (Last 200 events, inspected via kaantrace)
@@ -717,7 +717,7 @@ function global:Invoke-ArsenikLocalPluginLoad { if ($MyInvocation.ExpectingInput
     $syncAliasesToRemove = if ($PSVersionTable.PSVersion.Major -le 5) { @('curl', 'wget', 'gp', 'gl') } else { @('gp', 'gl') }
     foreach ($sal in $syncAliasesToRemove) {
         try {
-            if ($ExecutionContext.InvokeProvider.Item.Exists(('Alias:' + $sal), $true, $true)) {
+            if ($null -ne $ExecutionContext.SessionState.InvokeCommand.GetCommand($sal, [System.Management.Automation.CommandTypes]::Alias)) {
                 $ExecutionContext.InvokeProvider.Item.Remove(('Alias:' + $sal), $false, $true, $true)
             }
         } catch { $null = $_ }
