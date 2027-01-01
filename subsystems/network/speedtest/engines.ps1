@@ -60,8 +60,8 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         $servicePoint.Expect100Continue = $false
     }
     $newClient = {
-        param([switch]$UseHttp2)
-        $c = New-ArsenikHttpClient -TimeoutSec 60 -PreferHttp2:$UseHttp2
+        param([switch]$UseHttp2, [int]$TimeoutSec = 60)
+        $c = New-ArsenikHttpClient -TimeoutSec $TimeoutSec -PreferHttp2:$UseHttp2
         $c.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) KaanProfile')
         $c
     }
@@ -101,6 +101,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
     }
 
     $client = & $newClient -UseHttp2:$false
+    $latencyClient = & $newClient -UseHttp2:$false -TimeoutSec 10
     $probeClient = & $newClient -UseHttp2:$true
     $buffer = [byte[]]::new(262144)
     $payload = $null
@@ -125,41 +126,54 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         # -- Gecikme: 1 isinma + 10 ornek (ayni baglanti; TLS el sikismasi olcume girmez)
         & $say 'Bos gecikme olculuyor (10 ornek, sunucu suresi dusulur)...'
         $latencies = [System.Collections.Generic.List[double]]::new()
+        $consecLatFail = 0
         for ($i = 0; $i -lt 11 -and -not $result.RateLimited; $i++) {
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             try {
-                $resp = $client.GetAsync("$base/__down?bytes=0", $headersRead).GetAwaiter().GetResult()
+                $resp = $latencyClient.GetAsync("$base/__down?bytes=0", $headersRead).GetAwaiter().GetResult()
                 $elapsed = $sw.Elapsed.TotalMilliseconds
                 try {
-                    if (-not $resp.IsSuccessStatusCode) { & $refused $resp }
-                    elseif ($i -eq 0) {
+                    if (-not $resp.IsSuccessStatusCode) {
+                        & $refused $resp
+                        $consecLatFail++
+                    } elseif ($i -eq 0) {
+                        $consecLatFail = 0
                         $result.Colo = & $metaHeader $resp 'colo'
                         if (-not $result.Colo -and [string](& $metaHeader $resp 'CF-RAY') -cmatch '-([A-Z]{3})$') { $result.Colo = $Matches[1] }
+                    } else {
+                        $consecLatFail = 0
+                        $latencies.Add([math]::Max(0.0, $elapsed - (& $serverMs $resp)))
                     }
-                    else { $latencies.Add([math]::Max(0.0, $elapsed - (& $serverMs $resp))) }
                 } finally { $resp.Dispose() }
-            } catch { Write-KaanProfileTrace -Scope "Speed" -Message "Gecikme istegi: $($_.Exception.Message)" }
+            } catch {
+                $consecLatFail++
+                Write-KaanProfileTrace -Scope "Speed" -Message "Gecikme istegi: $($_.Exception.Message)"
+            }
+            if ($consecLatFail -ge 3) { break }
         }
-        # 429 Fallback: speed.cloudflare.com sinirlandiginda 1.1.1.1/cdn-cgi/trace uzerinden edge gecikmesini olc
-        if (($result.RateLimited -or $latencies.Count -eq 0) -and $base -eq 'https://speed.cloudflare.com') {
+        # 429 Fallback: yalniz speed.cloudflare.com HTTP 429 sinirlamasinda 1.1.1.1/cdn-cgi/trace dene (offline/blackhole'de degil)
+        if ($result.RateLimited -and $base -eq 'https://speed.cloudflare.com') {
             & $say 'Cloudflare 429 tespit edildi; 1.1.1.1 Edge trace ile gecikme olculuyor...'
             $latencies.Clear()
+            $consecTraceFail = 0
             for ($i = 0; $i -lt 11; $i++) {
                 $sw = [System.Diagnostics.Stopwatch]::StartNew()
                 try {
-                    $resp = $client.GetAsync('https://1.1.1.1/cdn-cgi/trace', $headersRead).GetAwaiter().GetResult()
+                    $resp = $latencyClient.GetAsync('https://1.1.1.1/cdn-cgi/trace', $headersRead).GetAwaiter().GetResult()
                     $elapsed = $sw.Elapsed.TotalMilliseconds
                     try {
                         if ($resp.IsSuccessStatusCode) {
+                            $consecTraceFail = 0
                             if ($i -eq 0) {
                                 $traceText = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
                                 if ($traceText -cmatch 'colo=([A-Z]{3})') { $result.Colo = $Matches[1] }
                             } else {
                                 $latencies.Add($elapsed)
                             }
-                        }
+                        } else { $consecTraceFail++ }
                     } finally { $resp.Dispose() }
-                } catch { $null = $_ }
+                } catch { $consecTraceFail++ }
+                if ($consecTraceFail -ge 3) { break }
             }
         }
         if ($latencies.Count -eq 0) {
@@ -484,6 +498,7 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         $result.Status = 'Success'
     } finally {
         $client.Dispose()
+        $latencyClient.Dispose()
         $probeClient.Dispose()
     }
     [pscustomobject]$result

@@ -341,7 +341,10 @@ public static class ArsenikFastBenchV2
         if (warmupMs < 0) warmupMs = 0;
         long measuredBytes = 0;
         int measuring = 0;
-        using (var cts = new CancellationTokenSource(warmupMs + measureMs + 3000))
+        var cts = new CancellationTokenSource(warmupMs + measureMs + 3000);
+        var token = cts.Token;
+        bool disposeCtsNow = false;
+        try
         {
             var tasks = new Task[workers];
             for (int i = 0; i < workers; i++)
@@ -356,17 +359,17 @@ public static class ArsenikFastBenchV2
                 tasks[i] = Task.Run(async () =>
                 {
                     var buf = new byte[65536];
-                    while (!cts.IsCancellationRequested)
+                    while (!token.IsCancellationRequested)
                     {
                         try
                         {
-                            using (var resp = await client.GetAsync(reqUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false))
+                            using (var resp = await client.GetAsync(reqUrl, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
                             {
                                 if (!resp.IsSuccessStatusCode) break;
                                 using (var st = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
                                 {
                                     int n;
-                                    while ((n = await st.ReadAsync(buf, 0, buf.Length, cts.Token).ConfigureAwait(false)) > 0)
+                                    while ((n = await st.ReadAsync(buf, 0, buf.Length, token).ConfigureAwait(false)) > 0)
                                     {
                                         if (Interlocked.CompareExchange(ref measuring, 0, 0) == 1)
                                             Interlocked.Add(ref measuredBytes, n);
@@ -375,6 +378,7 @@ public static class ArsenikFastBenchV2
                             }
                         }
                         catch (OperationCanceledException) { break; }
+                        catch (ObjectDisposedException) { break; }
                         catch (HttpRequestException) { break; }
                         catch (IOException) { break; }
                     }
@@ -391,13 +395,16 @@ public static class ArsenikFastBenchV2
             try
             {
                 bool completed = Task.WaitAll(tasks, 1500);
+                disposeCtsNow = completed;
                 if (!completed)
                 {
                     _lastWaitDiagnostic = "Timeout waiting 1500ms for download worker tasks after cancellation.";
+                    Task.WhenAll(tasks).ContinueWith(_ => { try { cts.Dispose(); } catch { } });
                 }
             }
             catch (AggregateException aggEx)
             {
+                disposeCtsNow = true;
                 var nonCancelErrors = new List<string>();
                 foreach (var inner in aggEx.Flatten().InnerExceptions)
                 {
@@ -417,6 +424,10 @@ public static class ArsenikFastBenchV2
             }
             if (measuredBytes <= 0 || sw.Elapsed.TotalMilliseconds < 100) return 0.0;
             return ((measuredBytes * 8.0) / sw.Elapsed.TotalSeconds) / 1000000.0;
+        }
+        finally
+        {
+            if (disposeCtsNow) { try { cts.Dispose(); } catch { } }
         }
     }
 }

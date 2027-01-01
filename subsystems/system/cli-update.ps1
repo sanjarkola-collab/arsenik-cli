@@ -675,7 +675,15 @@ function global:cliguncelle {
                 $skippedLocalInvalid = $lsInfo.Skipped
                 if (-not $effectiveSilent) { Write-Host "     -> npm paketleri guncelleniyor (npm update -g)..." -ForegroundColor Yellow }
 
-                if ($validNpmPkgs.Count -eq 0) {
+                if ($validNpmPkgs.Count -eq 0 -and $skippedLocalInvalid -gt 0) {
+                    if (-not $effectiveSilent) { Write-Host "     -> [OK] npm: guncellenecek kayitli paket yok ($skippedLocalInvalid yerel/surumsuz atlandi)." -ForegroundColor Green }
+                    $cliResults.Add([PSCustomObject]@{
+                        Tool       = 'npm (-g)'
+                        Status     = 'Guncel'
+                        Action     = 'npm update -g (atlandi)'
+                        Diagnostic = "Atlandi ($skippedLocalInvalid yerel/surumsuz)"
+                    })
+                } elseif ($validNpmPkgs.Count -eq 0) {
                     $upArgs = @('update', '-g')
                     if ($Force) { $upArgs += '--force' }
                     $procRes = Invoke-ArsenikCliProcess -FilePath $npmExe -ArgumentList $upArgs -TimeoutSeconds 90
@@ -712,6 +720,13 @@ function global:cliguncelle {
                         }
 
                         $rxCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+                        if ($bRes.TimedOut) {
+                            foreach ($tPkg in $Batch) {
+                                $npmState.HardFail++
+                                $npmState.FailedNames.Add($tPkg)
+                            }
+                            return
+                        }
                         if ($Batch.Count -gt 1) {
                             $mid = [int][math]::Floor($Batch.Count / 2)
                             $left  = @($Batch[0..($mid - 1)])

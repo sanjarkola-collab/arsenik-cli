@@ -204,27 +204,67 @@ function global:driverguncelle {
             Write-Host "  [!] Belirtilen surucu dizini bulunamadi: $DriversPath" -ForegroundColor Yellow
         } else {
             Write-Host ("  -> Yerel klasorden PnPUtil ile surucu yukleniyor: " + $DriversPath) -ForegroundColor Yellow
-            $infFiles = @(Get-ChildItem -LiteralPath $DriversPath -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)
+            $infFiles = @(Get-ChildItem -LiteralPath $DriversPath -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { [string]::Equals($_.Extension, '.inf', [StringComparison]::OrdinalIgnoreCase) })
             if ($infFiles.Count -eq 0) {
                 Write-Host "  [!] Belirtilen klasorde hicbir .inf surucu dosyasi bulunamadi: $DriversPath" -ForegroundColor Yellow
             } else {
                 Write-Host ("  [*] {0} adet .inf surucu paketi tespit edildi." -f $infFiles.Count) -ForegroundColor Gray
-                # Dijital Imza / Authenticode Guvenlik Denetimi
-                $catFiles = @(Get-ChildItem -LiteralPath $DriversPath -Filter '*.cat' -Recurse -File -ErrorAction SilentlyContinue)
+                # Dijital Imza / Authenticode 1:1 INF <-> .cat Guvenlik Denetimi
+                $catFiles = @(Get-ChildItem -LiteralPath $DriversPath -Filter '*.cat' -Recurse -File -ErrorAction SilentlyContinue |
+                    Where-Object { [string]::Equals($_.Extension, '.cat', [StringComparison]::OrdinalIgnoreCase) })
                 $unsignedCount = 0
+                $uncoveredInfCount = 0
+                $validCatsByDir = @{}
                 foreach ($cat in $catFiles) {
                     $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName -ErrorAction SilentlyContinue
                     if (-not $sig -or $sig.Status -ne 'Valid') {
                         $unsignedCount++
                         Write-Host ("  [!] Imzasiz/Dogrulanamayan Katalog: {0} ({1})" -f $cat.Name, $(if ($sig) { $sig.Status } else { 'Imza Yok' })) -ForegroundColor Yellow
+                    } else {
+                        $dKey = $cat.DirectoryName.TrimEnd('\').ToLowerInvariant()
+                        if (-not $validCatsByDir.ContainsKey($dKey)) { $validCatsByDir[$dKey] = New-Object System.Collections.Generic.List[string] }
+                        $validCatsByDir[$dKey].Add($cat.FullName)
+                    }
+                }
+                foreach ($inf in $infFiles) {
+                    $dKey = $inf.DirectoryName.TrimEnd('\').ToLowerInvariant()
+                    $dirCats = if ($validCatsByDir.ContainsKey($dKey)) { @($validCatsByDir[$dKey]) } else { @() }
+                    $infText = try { [System.IO.File]::ReadAllText($inf.FullName) } catch { '' }
+                    $catMatch = [regex]::Match($infText, '(?im)^\s*CatalogFile(?:\.NTamd64(?:\.[^\s=]+)?|\.NT)?\s*=\s*"?([^"\r\n;]+)"?')
+                    $infCovered = $false
+                    if ($catMatch.Success) {
+                        $relCat = $catMatch.Groups[1].Value.Trim()
+                        $dirPrefix = [System.IO.Path]::GetFullPath($inf.DirectoryName).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+                        $catCandidate = if ([System.IO.Path]::IsPathRooted($relCat)) { [System.IO.Path]::GetFullPath($relCat) } else { [System.IO.Path]::GetFullPath((Join-Path $inf.DirectoryName $relCat)) }
+                        if ($catCandidate.StartsWith($dirPrefix, [StringComparison]::OrdinalIgnoreCase) -and ($dirCats -contains $catCandidate)) {
+                            $infCovered = $true
+                            if (Get-Command -Name 'Test-FileCatalog' -ErrorAction SilentlyContinue) {
+                                try {
+                                    $catRes = Test-FileCatalog -CatalogFilePath $catCandidate -Path $inf.DirectoryName -Detailed -ErrorAction Stop
+                                    if ($catRes.Status -ne 'Valid') {
+                                        $hasMismatch = ($null -ne $catRes.PSObject.Properties['HashMismatch'] -and $catRes.HashMismatch -and @($catRes.HashMismatch).Count -gt 0)
+                                        $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                        $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                        $infCovered = (-not $hasMismatch -and $ck -and $pk -and [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase))
+                                    }
+                                } catch { $infCovered = $false }
+                            }
+                        }
+                    } elseif ($dirCats.Count -gt 0) {
+                        $infCovered = $true
+                    }
+                    if (-not $infCovered) {
+                        $uncoveredInfCount++
+                        Write-Host ("  [!] Katalogla dogrulanamayan INF: {0}" -f $inf.FullName) -ForegroundColor Yellow
                     }
                 }
                 if ($catFiles.Count -eq 0) {
                     Write-Host "  [!] Guvenlik engeli: klasorde hicbir .cat imza katalogu bulunamadi." -ForegroundColor Red
                 }
                 if ($Install -and -not $isSimulation) {
-                    if ($catFiles.Count -eq 0 -or $unsignedCount -gt 0) {
-                        Write-Host ("  [ENGEL] Imzasiz veya katalogsuz surucu paketi kurulmadi (cat={0}, unsigned={1})." -f $catFiles.Count, $unsignedCount) -ForegroundColor Red
+                    if ($catFiles.Count -eq 0 -or $unsignedCount -gt 0 -or $uncoveredInfCount -gt 0) {
+                        Write-Host ("  [ENGEL] Imzasiz veya katalogsuz surucu paketi kurulmadi (cat={0}, unsigned={1}, uncoveredInf={2})." -f $catFiles.Count, $unsignedCount, $uncoveredInfCount) -ForegroundColor Red
                     } else {
                         $pnputilExe = Join-Path $env:SystemRoot 'System32\pnputil.exe'
                         $infPattern = Join-Path $DriversPath '*.inf'
@@ -501,11 +541,21 @@ function global:otokapat {
         $fark = $hedefTarih - $simdi
         $dakika = [math]::Max(1, [int][math]::Round($fark.TotalMinutes))
     }
-    elseif ($sureStrClean -match "(\d+)\s*(?:saat|sa|s|h)\s*(\d+)\s*(?:dakika|dak|dk|d|m|min)?") {
+    elseif ($sureStrClean -match "^(\d+)\s*(?:saat|sa|s|h)\s*(\d+)\s*(?:dakika|dak|dk|d|m|min)?$") {
         $dakika = ([int]$Matches[1] * 60) + [int]$Matches[2]
     }
     elseif ($sureStrClean -match "^([\d\.,]+)\s*(?:saat|sa|s|h|hour|hours)$") {
-        $saatSayi = [double]($Matches[1] -replace ",", ".")
+        $saatSayi = 0.0
+        if (-not [double]::TryParse(($Matches[1] -replace ",", "."), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$saatSayi)) {
+            if ($Json) {
+                return ([ordered]@{
+                    Success = $false; DryRun = [bool]$isSimulation; Input = $sureStr; Minutes = $null; Seconds = $null; ShutdownAt = $null; Triggered = $false
+                    Error = "Sure formati anlasilamadi: $sureStr (Orn: 45, 45m, 2 saat, 01:30)"
+                } | ConvertTo-Json -Depth 3)
+            }
+            Write-Host "  [!] Sure formati anlasilamadi: $sureStr (Orn: 45, 45m, 2 saat, 01:30)" -ForegroundColor Red
+            return $false
+        }
         $dakika = [int][math]::Round($saatSayi * 60)
     }
     elseif ($sureStrClean -match "^(\d+)\s*(?:dakika|dak|dk|d|m|min)?$") {
@@ -1119,7 +1169,7 @@ function global:yukselt {
         Write-Host "  [!] Kullanim: yukselt <komut> [argumanlar...]" -ForegroundColor Yellow
         return
     }
-    $normKomut = $Komut.Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').Replace('ç', 'c').Replace('ş', 's').Replace('ğ', 'g').Replace('ö', 'o').Replace('ü', 'u')
+    $normKomut = $Komut.Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').Replace('ç', 'c').Replace('Ç', 'c').Replace('ş', 's').Replace('Ş', 's').Replace('ğ', 'g').Replace('Ğ', 'g').Replace('ö', 'o').Replace('Ö', 'o').Replace('ü', 'u').Replace('Ü', 'u').ToLowerInvariant()
     if ($normKomut -cnotmatch '^[A-Za-z][A-Za-z0-9_-]*$' -or (-not (Get-Command -Name $normKomut -CommandType Function -ErrorAction SilentlyContinue) -and -not (Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue))) {
         Write-Host "  [!] '$Komut' bu profilde tanimli bir komut degil." -ForegroundColor Yellow
         return
@@ -1139,7 +1189,9 @@ function global:yukselt {
     if (-not [string]::IsNullOrWhiteSpace($curPwd)) { $parts.Add('Set-Location -LiteralPath ' + (& $literal $curPwd) + ';') }
     if ($root) { $parts.Add('$env:KAANUTIL_HOME = ' + (& $literal $root) + ';') }
     $parts.Add('& ' + (& $literal $Komut))
-    foreach ($argument in @($Argumanlar)) {
+    $argArr = @($Argumanlar)
+    for ($ai = 0; $ai -lt $argArr.Count; $ai++) {
+        $argument = $argArr[$ai]
         if ($null -eq $argument) { continue }
         if ($argument -is [bool]) {
             $parts.Add($(if ($argument) { '$true' } else { '$false' }))
@@ -1151,7 +1203,17 @@ function global:yukselt {
             $splitColon = $argStr -split ':', 2
             $bLit = if ($splitColon[1] -imatch 'true') { '$true' } else { '$false' }
             $parts.Add($splitColon[0] + ':' + $bLit)
-        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*:?$') { $parts.Add($argStr) } else { $parts.Add((& $literal $argStr)) }
+        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*:$' -and ($ai + 1) -lt $argArr.Count) {
+            $nextArg = $argArr[$ai + 1]
+            $ai++
+            if ($nextArg -is [bool]) {
+                $parts.Add($argStr + $(if ($nextArg) { '$true' } else { '$false' }))
+            } elseif ([string]$nextArg -imatch '^(?:\$true|\$false|true|false)$') {
+                $parts.Add($argStr + $(if ([string]$nextArg -imatch 'true') { '$true' } else { '$false' }))
+            } else {
+                $parts.Add($argStr + (& $literal ([string]$nextArg)))
+            }
+        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*$') { $parts.Add($argStr) } else { $parts.Add((& $literal $argStr)) }
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($parts -join ' ')))
     $shell = try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }

@@ -184,100 +184,124 @@ try {
         $sameAsPs5 = [string]::Equals($normSrc, $normDst, [System.StringComparison]::OrdinalIgnoreCase)
     }
 
-    # 1. Backup existing files (never touches local\)
-    if (-not $NoBackup -and -not $isSim -and -not $sameAsPs5) {
-        $hasExisting = (Test-Path -LiteralPath (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1')) -or
-                       (Test-Path -LiteralPath (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1'))
-        if ($hasExisting) {
-            $bakDir = Join-Path $ps5Dir ('backups\pre-install_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
-            $bakPs7 = Join-Path $bakDir 'ps7'
-            $null = New-Item -Path $bakDir, $bakPs7 -ItemType Directory -Force
-            foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
-                $p = Join-Path $ps5Dir $f
-                if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $bakDir $f) -Force }
-            }
-            $exSub = Join-Path $ps5Dir 'subsystems'
-            if (Test-Path -LiteralPath $exSub) { Copy-Item -Path $exSub -Destination $bakDir -Recurse -Force }
-            foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
-                $p7 = Join-Path $ps7Dir $f
-                if (Test-Path -LiteralPath $p7) { Copy-Item -LiteralPath $p7 -Destination (Join-Path $bakPs7 $f) -Force }
-            }
-            Write-Host ('  [+] Mevcut profil yedeklendi: {0}' -f $bakDir) -ForegroundColor Green
-        }
-    }
-
-    # 2. Install files (local\ is never overwritten or deleted)
+    # 1. Confirm before backup/install (local\ is never overwritten or deleted)
+    $bakDir = $null
     if ($isSim) {
         Write-Host ('  [SIM] Kurulum dizinleri hazirlanacak: {0} ve {1}' -f $ps5Dir, $ps7Dir) -ForegroundColor Yellow
     } else {
         if (-not $PSCmdlet.ShouldProcess($ps5Dir, 'Arsenik CLI profil dosyalarini kur')) { return }
+
+        # Backup existing files AFTER ShouldProcess so declined -Confirm leaves no orphan backup
+        if (-not $NoBackup -and -not $sameAsPs5) {
+            $hasExisting = (Test-Path -LiteralPath (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1')) -or
+                           (Test-Path -LiteralPath (Join-Path $ps5Dir 'profile.ps1')) -or
+                           (Test-Path -LiteralPath (Join-Path $ps5Dir 'subsystems')) -or
+                           (Test-Path -LiteralPath (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1'))
+            if ($hasExisting) {
+                $bakDir = Join-Path $ps5Dir ('backups\pre-install_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+                $bakPs7 = Join-Path $bakDir 'ps7'
+                $null = New-Item -Path $bakDir, $bakPs7 -ItemType Directory -Force
+                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
+                    $p = Join-Path $ps5Dir $f
+                    if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $bakDir $f) -Force }
+                }
+                $exSub = Join-Path $ps5Dir 'subsystems'
+                if (Test-Path -LiteralPath $exSub) { Copy-Item -LiteralPath $exSub -Destination $bakDir -Recurse -Force }
+                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
+                    $p7 = Join-Path $ps7Dir $f
+                    if (Test-Path -LiteralPath $p7) { Copy-Item -LiteralPath $p7 -Destination (Join-Path $bakPs7 $f) -Force }
+                }
+                Write-Host ('  [+] Mevcut profil yedeklendi: {0}' -f $bakDir) -ForegroundColor Green
+            }
+        }
+
         if (-not (Test-Path -LiteralPath $ps5Dir)) { $null = New-Item -Path $ps5Dir -ItemType Directory -Force }
         if (-not (Test-Path -LiteralPath $ps7Dir)) { $null = New-Item -Path $ps7Dir -ItemType Directory -Force }
 
-        if (-not $sameAsPs5) {
-            foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1', 'Install-ArsenikProfile.ps1')) {
-                $srcFile = Join-Path $sourceRoot $f
-                if (Test-Path -LiteralPath $srcFile) { Copy-Item -LiteralPath $srcFile -Destination (Join-Path $ps5Dir $f) -Force }
-            }
-            foreach ($dirName in @('subsystems', 'ps7', 'Tests', 'examples')) {
-                $srcDir = Join-Path $sourceRoot $dirName
-                if (Test-Path -LiteralPath $srcDir) {
-                    $dstDir = Join-Path $ps5Dir $dirName
-                    if (Test-Path -LiteralPath $dstDir) {
-                        try {
-                            Remove-Item -LiteralPath $dstDir -Recurse -Force -ErrorAction Stop
-                        } catch {
-                            Write-Warning ("Eski dizin tam temizlenemedi ($dstDir): $($_.Exception.Message)")
+        try {
+            if (-not $sameAsPs5) {
+                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1', 'Install-ArsenikProfile.ps1')) {
+                    $srcFile = Join-Path $sourceRoot $f
+                    if (Test-Path -LiteralPath $srcFile) { Copy-Item -LiteralPath $srcFile -Destination (Join-Path $ps5Dir $f) -Force -ErrorAction Stop }
+                }
+                foreach ($dirName in @('subsystems', 'ps7', 'Tests', 'examples')) {
+                    $srcDir = Join-Path $sourceRoot $dirName
+                    if (Test-Path -LiteralPath $srcDir) {
+                        $dstDir = Join-Path $ps5Dir $dirName
+                        if (Test-Path -LiteralPath $dstDir) {
+                            try {
+                                Remove-Item -LiteralPath $dstDir -Recurse -Force -ErrorAction Stop
+                            } catch {
+                                throw "Eski dizin temizlenemedi ($dstDir): $($_.Exception.Message)"
+                            }
                         }
+                        Copy-Item -LiteralPath $srcDir -Destination $ps5Dir -Recurse -Force -ErrorAction Stop
                     }
-                    Copy-Item -LiteralPath $srcDir -Destination $ps5Dir -Recurse -Force
                 }
             }
-        }
 
-        # Sync PowerShell 7+ and WinPS 5.1 env/PATH sync helper (profile.ps1) + PS7 delegation loader
-        $ps7SourceDir = Join-Path $sourceRoot 'ps7'
-        $srcProfileHelper = Join-Path $ps7SourceDir 'profile.ps1'
-        if (Test-Path -LiteralPath $srcProfileHelper) {
-            Copy-Item -LiteralPath $srcProfileHelper -Destination (Join-Path $ps7Dir 'profile.ps1') -Force
-            if (-not $sameAsPs5) {
-                Copy-Item -LiteralPath $srcProfileHelper -Destination (Join-Path $ps5Dir 'profile.ps1') -Force
+            # Sync PowerShell 7+ and WinPS 5.1 env/PATH sync helper (profile.ps1) + PS7 delegation loader
+            $ps7SourceDir = Join-Path $sourceRoot 'ps7'
+            $srcProfileHelper = Join-Path $ps7SourceDir 'profile.ps1'
+            if (Test-Path -LiteralPath $srcProfileHelper) {
+                Copy-Item -LiteralPath $srcProfileHelper -Destination (Join-Path $ps7Dir 'profile.ps1') -Force -ErrorAction Stop
+                if (-not $sameAsPs5) {
+                    Copy-Item -LiteralPath $srcProfileHelper -Destination (Join-Path $ps5Dir 'profile.ps1') -Force -ErrorAction Stop
+                }
             }
-        }
-        $src7Loader = Join-Path $ps7SourceDir 'Microsoft.PowerShell_profile.ps1'
-        if (Test-Path -LiteralPath $src7Loader) {
-            Copy-Item -LiteralPath $src7Loader -Destination (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1') -Force
-        }
+            $src7Loader = Join-Path $ps7SourceDir 'Microsoft.PowerShell_profile.ps1'
+            if (Test-Path -LiteralPath $src7Loader) {
+                Copy-Item -LiteralPath $src7Loader -Destination (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1') -Force -ErrorAction Stop
+            }
 
-        # Enforce UTF-8 BOM & Verify AST on all installed .ps1 files (recursive for modular subsystems)
-        $utf8Bom = [System.Text.UTF8Encoding]::new($true)
-        $installedScripts = @(
-            (Join-Path $ps5Dir 'profile.ps1'),
-            (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'),
-            (Join-Path $ps5Dir 'Install-ArsenikProfile.ps1'),
-            (Join-Path $ps7Dir 'profile.ps1'),
-            (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1')
-        ) + @(Get-ChildItem -LiteralPath (Join-Path $ps5Dir 'subsystems') -Filter '*.ps1' -Recurse -File | Select-Object -ExpandProperty FullName)
+            # Enforce UTF-8 BOM & Verify AST on all installed .ps1 files (recursive for modular subsystems)
+            $utf8Bom = [System.Text.UTF8Encoding]::new($true)
+            $installedScripts = @(
+                (Join-Path $ps5Dir 'profile.ps1'),
+                (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'),
+                (Join-Path $ps5Dir 'Install-ArsenikProfile.ps1'),
+                (Join-Path $ps7Dir 'profile.ps1'),
+                (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1')
+            ) + @(Get-ChildItem -LiteralPath (Join-Path $ps5Dir 'subsystems') -Filter '*.ps1' -Recurse -File | Select-Object -ExpandProperty FullName)
 
-        $astErrCount = 0
-        foreach ($scriptPath in $installedScripts) {
-            if (-not (Test-Path -LiteralPath $scriptPath)) { continue }
-            $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
-            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
-                $txt = [System.IO.File]::ReadAllText($scriptPath, [System.Text.Encoding]::UTF8)
-                [System.IO.File]::WriteAllText($scriptPath, $txt, $utf8Bom)
+            $astErrCount = 0
+            foreach ($scriptPath in $installedScripts) {
+                if (-not (Test-Path -LiteralPath $scriptPath)) { continue }
+                $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
+                if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
+                    $txt = [System.IO.File]::ReadAllText($scriptPath, [System.Text.Encoding]::UTF8)
+                    [System.IO.File]::WriteAllText($scriptPath, $txt, $utf8Bom)
+                }
+                $tokens = $null; $errors = $null
+                $null = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
+                if ($errors.Count -gt 0) {
+                    $astErrCount += $errors.Count
+                    Write-Warning ('AST hatasi ({0}): {1}' -f (Split-Path $scriptPath -Leaf), $errors[0].Message)
+                }
             }
-            $tokens = $null; $errors = $null
-            $null = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
-            if ($errors.Count -gt 0) {
-                $astErrCount += $errors.Count
-                Write-Warning ('AST hatasi ({0}): {1}' -f (Split-Path $scriptPath -Leaf), $errors[0].Message)
+            if ($astErrCount -gt 0) {
+                throw "Kurulum sonrasi AST dogrulamasinda $astErrCount hata bulundu."
             }
+            Write-Host ('  [OK] {0} profil ve alt sistem betigi UTF-8 BOM & AST dogrulamasiyla kuruldu.' -f $installedScripts.Count) -ForegroundColor Green
+        } catch {
+            $installErr = $_.Exception.Message
+            if ($bakDir -and (Test-Path -LiteralPath $bakDir -PathType Container)) {
+                Write-Warning "Kurulum basarisiz oldu ($installErr); yedekten geri donuluyor: $bakDir"
+                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
+                    $bf = Join-Path $bakDir $f
+                    if (Test-Path -LiteralPath $bf -PathType Leaf) { Copy-Item -LiteralPath $bf -Destination (Join-Path $ps5Dir $f) -Force -ErrorAction SilentlyContinue }
+                    $bf7 = Join-Path (Join-Path $bakDir 'ps7') $f
+                    if (Test-Path -LiteralPath $bf7 -PathType Leaf) { Copy-Item -LiteralPath $bf7 -Destination (Join-Path $ps7Dir $f) -Force -ErrorAction SilentlyContinue }
+                }
+                $bSub = Join-Path $bakDir 'subsystems'
+                if (Test-Path -LiteralPath $bSub -PathType Container) {
+                    $dstSub = Join-Path $ps5Dir 'subsystems'
+                    if (Test-Path -LiteralPath $dstSub) { Remove-Item -LiteralPath $dstSub -Recurse -Force -ErrorAction SilentlyContinue }
+                    Copy-Item -LiteralPath $bSub -Destination $ps5Dir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            throw
         }
-        if ($astErrCount -gt 0) {
-            throw "Kurulum sonrasi AST dogrulamasinda $astErrCount hata bulundu."
-        }
-        Write-Host ('  [OK] {0} profil ve alt sistem betigi UTF-8 BOM & AST dogrulamasiyla kuruldu.' -f $installedScripts.Count) -ForegroundColor Green
     }
 
     # 3. Optional Recommended CLI Tools via winget

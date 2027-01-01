@@ -591,8 +591,18 @@ function global:grep {
             if ($null -ne $textPipe) { $textPipe.End() }
             if ($Path.Count -gt 0) {
                 if ($Recurse) {
-                    $dirPaths = @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
-                    $filePaths = @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+                    $expandedPaths = New-Object System.Collections.Generic.List[string]
+                    foreach ($pItem in $Path) {
+                        if ([System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters([string]$pItem)) {
+                            foreach ($rp in @(Resolve-Path -Path $pItem -ErrorAction SilentlyContinue)) {
+                                $expandedPaths.Add($rp.ProviderPath)
+                            }
+                        } else {
+                            $expandedPaths.Add([string]$pItem)
+                        }
+                    }
+                    $dirPaths = @($expandedPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+                    $filePaths = @($expandedPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
                     if ($dirPaths.Count -gt 0) {
                         Get-ChildItem -LiteralPath $dirPaths -Recurse -File -ErrorAction SilentlyContinue | Select-String @search
                     }
@@ -896,7 +906,7 @@ function global:env-bul {
 
     $filterNorm = if ($Filter) { $Filter.Trim().ToLowerInvariant() } else { '' }
     $secretNameRx = '(?i)(?:KEY|TOKEN|SECRET|PASS|PWD|AUTH|HASH|SESSION|CRED|CERT|COOKIE|PRIVATE|(?:^|_)PAT$|CONN|DSN|WEBHOOK|BEARER|JWT|SMTP|DATABASE_URL|REDIS_URL|MONGO|POSTGRES)'
-    $secretValRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|://[^:/\s]+:[^@/\s]+@)'
+    $secretValRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|://[^:/\s]+:[^@/\s]+@)'
 
     $envRows = [System.Collections.Generic.List[object]]::new()
     if (-not $PathOnly -and -not $DeadOnly) {
@@ -924,18 +934,21 @@ function global:env-bul {
         $seenPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $rawPath = [string]([Environment]::GetEnvironmentVariable('PATH'))
         foreach ($seg in ($rawPath -split ';')) {
-            $trimmed = $seg.Trim()
+            $trimmed = $seg.Trim().Trim('"')
             if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
             $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+            $checkPath = if ([System.IO.Path]::IsPathRooted($expanded)) { $expanded } else { Join-Path $PWD.Path $expanded }
             if ($filterNorm -and -not $trimmed.ToLowerInvariant().Contains($filterNorm) -and -not $expanded.ToLowerInvariant().Contains($filterNorm)) {
                 continue
             }
-            $exists = try { [System.IO.Directory]::Exists($expanded) } catch { $false }
-            $isDup = -not $seenPaths.Add($expanded)
+            $exists = try { [System.IO.Directory]::Exists($checkPath) } catch { $false }
+            $normDup = $checkPath.Replace('/', '\').TrimEnd('\')
+            if ([string]::IsNullOrWhiteSpace($normDup)) { $normDup = $checkPath }
+            $isDup = -not $seenPaths.Add($normDup)
             if ($DeadOnly -and $exists) { continue }
             $pathRows.Add([pscustomobject]@{
                 Path      = $trimmed
-                Expanded  = $expanded
+                Expanded  = $checkPath
                 Exists    = [bool]$exists
                 Duplicate = [bool]$isDup
             })
@@ -1005,6 +1018,8 @@ function global:git-ozet {
     }
     $cwd = $locInfo.ProviderPath
 
+    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+    $savedLastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
     $repoRoot = ''
     try {
         $rootLines = @(& $gitCmd.Source -C $cwd rev-parse --show-toplevel 2>$null)
@@ -1014,13 +1029,11 @@ function global:git-ozet {
     } catch { $null = $_ }
 
     if ([string]::IsNullOrWhiteSpace($repoRoot)) {
+        if ($hadLastExit) { $global:LASTEXITCODE = $savedLastExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue }
         if ($Json) { return ([ordered]@{ InGitRepo = $false; RepoRoot = $null } | ConvertTo-Json -Depth 3) }
         Write-Host '  [!] Mevcut dizin bir Git deposu degil.' -ForegroundColor Yellow
         return
     }
-
-    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
-    $savedLastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
     $branch = ''
     try {
         $brLines = @(& $gitCmd.Source -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
@@ -1284,7 +1297,7 @@ function global:dosya-hash {
         return
     }
 
-    $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $fi = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm $Algorithm -ErrorAction Stop).Hash.ToUpperInvariant()
     $expClean = ''
     if (-not [string]::IsNullOrWhiteSpace($Expected)) {

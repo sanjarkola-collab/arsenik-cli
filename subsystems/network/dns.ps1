@@ -619,8 +619,15 @@ function global:dnsleak {
                 $metaCountry = [string](& $getProp $ipMeta 'country' '')
                 if (-not [string]::IsNullOrWhiteSpace($metaOrg)) {
                     $locTag = if (-not [string]::IsNullOrWhiteSpace($metaCity)) { " ($metaCity, $metaCountry)" } else { '' }
-                    $provider = "{0}{1}" -f $metaOrg, $locTag
-                    $statusColor = [ConsoleColor]::Cyan
+                    if ([regex]::IsMatch($metaOrg, 'ttnet|turk\s*telekom|turktelekom|superonline|turkcell|vodafone|turknet|sol\.net|kablonet|turksat|millenicom|netspeed', 'IgnoreCase, CultureInvariant')) {
+                        $provider = "YEREL ISS COZUMLEYICISI (SIZINTI) - {0}{1}" -f $metaOrg, $locTag
+                        $statusColor = [ConsoleColor]::Red
+                        $classification = 'IspLeak'
+                        $leakDetected = $true
+                    } else {
+                        $provider = "{0}{1}" -f $metaOrg, $locTag
+                        $statusColor = [ConsoleColor]::Cyan
+                    }
                 }
             } catch { $null = $_ }
         }

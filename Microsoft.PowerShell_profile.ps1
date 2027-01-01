@@ -298,7 +298,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                     Set-PSReadLineOption -AddToHistoryHandler {
                         param([string]$line)
                         if ([string]::IsNullOrWhiteSpace($line)) { return $false }
-                        $secretRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|Authorization:\s*(?:Bearer|Basic)\s+\S+|(?:-|--)(?:password|passwd|pwd|token|api[-_]?key|secret)\s+\S+|://[^:/\s]+:[^@/\s]+@|(?i)(?:password|apikey|api_key|secret|token)\s*[:=]\s*\S+|(?i)ConvertTo-SecureString\s+.*-AsPlainText)'
+                        $secretRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?i:Authorization:\s*(?:Bearer|Basic)\s+\S+)|(?i:(?:-|--)(?:password|passwd|pwd|token|api[-_]?key|secret)\s+\S+)|://[^:/\s]+:[^@/\s]+@|(?i:(?:password|apikey|api[-_]?key|secret|token)\s*[:=]\s*\S+)|(?i:ConvertTo-SecureString\s+.*-AsPlainText))'
                         return (-not [regex]::IsMatch($line, $secretRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                     } -ErrorAction Stop
                 } catch { $null = $_ }
@@ -514,8 +514,21 @@ function global:Invoke-ArsenikLazy {
     } elseif ($Arguments -is [System.Collections.IList] -and -not ($Arguments -is [string])) {
         $i = 0
         $count = $Arguments.Count
+        $endOfOptions = $false
         while ($i -lt $count) {
             $item = $Arguments[$i]
+
+            if ($endOfOptions) {
+                $remArgs.Add($item)
+                $i++
+                continue
+            }
+            if ($item -is [string] -and $item -ceq '--') {
+                $endOfOptions = $true
+                $remArgs.Add($item)
+                $i++
+                continue
+            }
 
             # Case A: Colon-suffixed parameter or switch: -Name:Value or -Switch:$val
             if ($item -is [string] -and $item.Length -ge 3 -and $item.StartsWith('-') -and $item.EndsWith(':') -and ($i + 1) -lt $count) {
@@ -985,8 +998,9 @@ $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
         $stripped = ($commandName -replace '^-+', '').Trim()
         $norm = $stripped.Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').ToLowerInvariant()
         $norm = $norm.Replace('ç', 'c').Replace('ş', 's').Replace('ğ', 'g').Replace('ö', 'o').Replace('ü', 'u')
-        $cmd = $ExecutionContext.SessionState.InvokeCommand.GetCommand($norm, [System.Management.Automation.CommandTypes]::Function)
-        if (-not $cmd) { $cmd = $ExecutionContext.SessionState.InvokeCommand.GetCommand($stripped, [System.Management.Automation.CommandTypes]::Function) }
+        $cmdTypes = [System.Management.Automation.CommandTypes]::Function -bor [System.Management.Automation.CommandTypes]::Alias
+        $cmd = $ExecutionContext.SessionState.InvokeCommand.GetCommand($norm, $cmdTypes)
+        if (-not $cmd) { $cmd = $ExecutionContext.SessionState.InvokeCommand.GetCommand($stripped, $cmdTypes) }
         if ($cmd) { $commandLookupEventArgs.Command = $cmd; $commandLookupEventArgs.StopSearch = $true }
     } finally { $script:InCommandLookup = $false }
 }
