@@ -720,7 +720,7 @@ function global:Invoke-ArsenikOoklaEngine {
                     ISP                   = $parsed.isp
                     PingMs                = $ooklaPing
                     JitterMs              = [math]::Round([double]$parsed.ping.jitter, 1)
-                    PacketLoss            = if ($null -ne $parsed.packetLoss) { [math]::Round([double]$parsed.packetLoss, 2) } else { 0.0 }
+                    PacketLoss            = if ($null -ne $parsed.PSObject.Properties['packetLoss'] -and $null -ne $parsed.packetLoss) { [math]::Round([double]$parsed.packetLoss, 2) } else { 0.0 }
                     DownloadMbps          = [math]::Round(([double]$parsed.download.bandwidth * 8) / 1000000, 2)
                     UploadMbps            = [math]::Round(([double]$parsed.upload.bandwidth * 8) / 1000000, 2)
                     LoadedDownloadPingMs  = $ooklaLoadedDown
@@ -1112,12 +1112,12 @@ function global:Invoke-ArsenikPingZeroEngine {
         return [pscustomobject]@{
             Status          = 'Failed'
             Engine          = 'PingZero Parallel Latency Engine'
-            BestPingMs      = 9999.0
-            BestAvgMs       = 0.0
+            BestPingMs      = $null
+            BestAvgMs       = $null
             BestP95Ms       = $null
             BestHub         = ''
-            AvgPingMs       = 0.0
-            JitterMs        = 0.0
+            AvgPingMs       = $null
+            JitterMs        = $null
             GatewayAvgMs    = $null
             GatewayJitterMs = $null
             GamingGrade     = 'Yuksek (Takilma Riski)'

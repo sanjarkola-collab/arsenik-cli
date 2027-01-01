@@ -574,6 +574,7 @@ function global:sansur-tara {
     foreach ($ep in $testEndpoints) {
         $accessible = $false
         $statusCode = $null
+        $resp = $null
         try {
             $resp = Invoke-WebRequest -Uri $ep.Url -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
             $statusCode = [int]$resp.StatusCode
@@ -584,6 +585,12 @@ function global:sansur-tara {
         } catch {
             if (-not $Json) {
                 Write-Host ("  {0,-18} : ENGELLENMIS / ZAMAN ASIMI" -f $ep.Name) -ForegroundColor Yellow
+            }
+        } finally {
+            if ($resp -is [System.IDisposable]) {
+                $resp.Dispose()
+            } elseif ($null -ne $resp -and $null -ne $resp.PSObject.Properties['BaseResponse'] -and $resp.BaseResponse -is [System.IDisposable]) {
+                $resp.BaseResponse.Dispose()
             }
         }
         $endpoints.Add([pscustomobject]@{

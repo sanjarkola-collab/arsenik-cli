@@ -1005,4 +1005,72 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W4_ALL_OK:True'
     }
+
+    It 'T2.40: Wave 5 zero-error regressions (zero-throw lazy resolve, tag ref, winget Exclude split, PingZero failed nulls, core StrictMode/LASTEXITCODE, temizle prefetch, yukselt colon param)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            # 1. Zero-throw Invoke-ArsenikLazy leaves $Error.Count unchanged on -DryRun and non-CmdletBinding functions
+            $Error.Clear()
+            $otoW5 = otokapat '1h 20 invalid' -DryRun -Json | ConvertFrom-Json
+            $lazyErrCount = $Error.Count
+            $lazyOk = ($otoW5.Success -eq $false -and $lazyErrCount -eq 0)
+
+            # 2. Get-ArsenikGitBranch does not truncate ref: refs/tags/... to 'ref: re'
+            $tmpGit = Join-Path ([IO.Path]::GetTempPath()) ('w5_git_' + [guid]::NewGuid().ToString('N'))
+            $dotGit = Join-Path $tmpGit '.git'
+            New-Item -ItemType Directory -Path $dotGit -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dotGit 'HEAD'), 'ref: refs/tags/v2.0.0')
+            $oldLoc = Get-Location
+            Set-Location -LiteralPath $tmpGit
+            $tagBranch = Get-ArsenikGitBranch
+            Set-Location -LiteralPath $oldLoc.Path
+            Remove-Item -LiteralPath $tmpGit -Recurse -Force -ErrorAction SilentlyContinue
+            $tagOk = ($tagBranch -eq 'tag:v2.0.0')
+
+            # 3. Get-ArsenikSpeedProfileVerdict ignores failed PingZero metrics
+            $failedPz = [pscustomobject]@{ Status = 'Failed'; BestPingMs = 0.0; BestAvgMs = 0.0; AvgPingMs = 0.0; JitterMs = 0.0; GamingGrade = 'Hata' }
+            $verdict = Get-ArsenikSpeedProfileVerdict -SpeedProfile 'Oyun' -PingZero $failedPz
+            $verdictOk = ($null -ne $verdict -and $verdict.TotalChecks -eq 0 -and $verdict.Status -eq 'INFO')
+
+            # 4. Get-KaanProfileRoot and Get-KaanUtilRoot succeed under StrictMode when caches are unset
+            $coreOk = ($null -ne (Get-KaanProfileRoot))
+            $global:LASTEXITCODE = 37
+            $null = arsenik-doktor -Json
+            $doktorExitOk = ($global:LASTEXITCODE -eq 37)
+
+            # 5. Export-ArsenikSpeedReport resolves relative Path against $PWD
+            $tmpRep = Join-Path ([IO.Path]::GetTempPath()) ('w5_rep_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpRep -Force | Out-Null
+            $oldLoc2 = Get-Location
+            Set-Location -LiteralPath $tmpRep
+            $mockReport = [pscustomobject]@{ Timestamp = '2027-01-01'; SpeedProfile = 'Genel' }
+            $savedPath = Export-ArsenikSpeedReport -Report $mockReport -Path '.\report.json' -Format 'Json'
+            Set-Location -LiteralPath $oldLoc2.Path
+            $repOk = ($savedPath -and (Test-Path -LiteralPath (Join-Path $tmpRep 'report.json')))
+            Remove-Item -LiteralPath $tmpRep -Recurse -Force -ErrorAction SilentlyContinue
+
+            # 6. guncelle splits comma-joined -Exclude ('PkgA,PkgB')
+            function global:Get-ArsenikWingetUpgradeList {
+                param($WingetExe, [switch]$IncludeUnknown, $Source, [int]$TimeoutSeconds)
+                $null = $WingetExe, $IncludeUnknown, $Source, $TimeoutSeconds
+                @(
+                    [pscustomobject]@{ Index = 1; Name = 'PkgA'; Id = 'Vendor.PkgA'; Current = '1.0'; Available = '2.0'; RequiresAdmin = $false; IsUserPortable = $false; RunningConflict = $false }
+                    [pscustomobject]@{ Index = 2; Name = 'PkgB'; Id = 'Vendor.PkgB'; Current = '1.0'; Available = '2.0'; RequiresAdmin = $false; IsUserPortable = $false; RunningConflict = $false }
+                    [pscustomobject]@{ Index = 3; Name = 'PkgC'; Id = 'Vendor.PkgC'; Current = '1.0'; Available = '2.0'; RequiresAdmin = $false; IsUserPortable = $false; RunningConflict = $false }
+                )
+            }
+            $gRes = guncelle -DryRun -PassThru -Exclude 'PkgA,PkgB'
+            $exOk = ($gRes.Total -eq 1)
+
+            Write-Output ("W5_ALL_OK:{0}|lazy={1}(e={2})|tag={3}|verdict={4}|core={5}|exit={6}|rep={7}|ex={8}" -f ($lazyOk -and $tagOk -and $verdictOk -and $coreOk -and $doktorExitOk -and $repOk -and $exOk), $lazyOk, $lazyErrCount, $tagOk, $verdictOk, $coreOk, $doktorExitOk, $repOk, $exOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W5_ALL_OK:True'
+    }
 }

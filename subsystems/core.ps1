@@ -58,8 +58,9 @@ function global:Get-KaanProfileRoot {
     }
 
     # 1. Fast-Path: Cached Profile Root
-    if ($script:ArsenikProfileRoot -and (Test-Path -LiteralPath $script:ArsenikProfileRoot -PathType Container)) {
-        return $script:ArsenikProfileRoot
+    $cachedProfRoot = Get-Variable -Name 'ArsenikProfileRoot' -Scope Script -ValueOnly -ErrorAction Ignore
+    if ($cachedProfRoot -and (Test-Path -LiteralPath $cachedProfRoot -PathType Container)) {
+        return $cachedProfRoot
     }
 
     # 2. PSScriptRoot Parent Resolution (running inside subsystems\core.ps1)
@@ -113,8 +114,9 @@ function global:Get-KaanUtilRoot {
     param()
 
     # Fast-path cache
-    if ($global:KaanUtilCachedRoot -and (Test-Path -LiteralPath $global:KaanUtilCachedRoot -PathType Container)) {
-        return $global:KaanUtilCachedRoot
+    $cachedKaanRoot = Get-Variable -Name 'KaanUtilCachedRoot' -Scope Global -ValueOnly -ErrorAction Ignore
+    if ($cachedKaanRoot -and (Test-Path -LiteralPath $cachedKaanRoot -PathType Container)) {
+        return $cachedKaanRoot
     }
 
     $candidateDirs = @()
@@ -384,7 +386,7 @@ function global:Import-KaanProfileFunction {
         $global:KaanProfileFunctionIndex = [pscustomobject]@{ Root = $functionsDir; Map = $map }
     }
 
-    $cache = $global:KaanProfileFunctionIndex
+    $cache = Get-Variable -Name 'KaanProfileFunctionIndex' -Scope Global -ValueOnly -ErrorAction Ignore
     if ($null -eq $cache -or -not [string]::Equals([string]$cache.Root, $functionsDir, [StringComparison]::OrdinalIgnoreCase) -or -not $cache.Map.ContainsKey($Name)) {
         & $buildIndex
     }
@@ -683,32 +685,42 @@ function global:arsenik-doktor {
     )
 
     $toolRows = [System.Collections.Generic.List[object]]::new()
-    foreach ($tool in $tools) {
-        $found = if ($tool.Cmd -eq 'python.exe') {
-            Get-Command -Name $tool.Cmd -CommandType Application -All -ErrorAction Ignore | Where-Object { $_.Source -notmatch '(?i)\\WindowsApps\\python\.exe$' } | Select-Object -First 1
-        } else {
-            Get-Command -Name $tool.Cmd -ErrorAction Ignore | Select-Object -First 1
+    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+    $savedLastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
+    try {
+        foreach ($tool in $tools) {
+            $found = if ($tool.Cmd -eq 'python.exe') {
+                Get-Command -Name $tool.Cmd -CommandType Application -All -ErrorAction Ignore | Where-Object { $_.Source -notmatch '(?i)\\WindowsApps\\python\.exe$' } | Select-Object -First 1
+            } else {
+                Get-Command -Name $tool.Cmd -ErrorAction Ignore | Select-Object -First 1
+            }
+            if ($found) {
+                $ver = ''
+                try {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    $raw = (& $found.Source @($tool.Args) 2>$null | Select-Object -First 1)
+                    if ($raw) { $ver = ([string]$raw).Trim() }
+                } catch { $null = $_ }
+                $toolRows.Add([ordered]@{
+                    Name      = $tool.Name
+                    Installed = $true
+                    Path      = [string]$found.Source
+                    Version   = $ver
+                })
+            } else {
+                $toolRows.Add([ordered]@{
+                    Name      = $tool.Name
+                    Installed = $false
+                    Path      = $null
+                    Version   = $null
+                })
+            }
         }
-        if ($found) {
-            $ver = ''
-            try {
-                $PSNativeCommandUseErrorActionPreference = $false
-                $raw = (& $found.Source @($tool.Args) 2>$null | Select-Object -First 1)
-                if ($raw) { $ver = ([string]$raw).Trim() }
-            } catch { $null = $_ }
-            $toolRows.Add([ordered]@{
-                Name      = $tool.Name
-                Installed = $true
-                Path      = [string]$found.Source
-                Version   = $ver
-            })
+    } finally {
+        if ($hadLastExit) {
+            $global:LASTEXITCODE = $savedLastExit
         } else {
-            $toolRows.Add([ordered]@{
-                Name      = $tool.Name
-                Installed = $false
-                Path      = $null
-                Version   = $null
-            })
+            Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore
         }
     }
 

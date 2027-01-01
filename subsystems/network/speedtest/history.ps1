@@ -557,6 +557,7 @@ function global:Export-ArsenikSpeedReport {
         }
     }
 
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $expDir = Split-Path -Parent $Path
     if ($expDir -and -not [System.IO.Directory]::Exists($expDir)) {
         $null = New-Item -Path $expDir -ItemType Directory -Force

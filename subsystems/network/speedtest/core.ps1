@@ -919,8 +919,9 @@ function global:Get-ArsenikNetworkContext {
                 }
             } else {
                 $wkPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DohWellKnownServers'
-                if (Test-Path -LiteralPath $wkPath) {
+                if ($dnsSeen.Count -gt 0 -and (Test-Path -LiteralPath $wkPath)) {
                     foreach ($sub in @(Get-ChildItem -LiteralPath $wkPath -ErrorAction SilentlyContinue)) {
+                        if (-not $dnsSeen.Contains($sub.PSChildName)) { continue }
                         $props = Get-ItemProperty -LiteralPath $sub.PSPath -ErrorAction SilentlyContinue
                         $tpl = if ($props -and $props.PSObject.Properties['Template']) { [string]$props.Template } else { '' }
                         if (-not [string]::IsNullOrWhiteSpace($tpl)) {
@@ -976,9 +977,18 @@ function global:Get-ArsenikNetworkContext {
         } catch { $null = $_ }
     }
 
-    # 3. External IPv4/IPv6, Geolocation, ASN, ISP, Cloudflare Edge & DNS Protocol/PoP (strict <= 1500ms probe caps)
+    # 3. External IPv4/IPv6, Geolocation, ASN, ISP, Cloudflare Edge & DNS Protocol/PoP
+    $probeTimeoutMs = 1500
+    try {
+        if ($null -ne $HttpClient -and $null -ne $HttpClient.PSObject.Properties['Timeout'] -and $HttpClient.Timeout -is [TimeSpan]) {
+            $httpMs = [int][math]::Floor($HttpClient.Timeout.TotalMilliseconds)
+            if ($httpMs -gt 0) {
+                $probeTimeoutMs = [math]::Min(30000, [math]::Max(1500, $httpMs))
+            }
+        }
+    } catch { $null = $_ }
     $fetchWithTimeout = {
-        param($Client, [string]$Url, [int]$TimeoutMs = 1500, [switch]$AcceptJson, [string]$Referer = '')
+        param($Client, [string]$Url, [int]$TimeoutMs = $probeTimeoutMs, [switch]$AcceptJson, [string]$Referer = '')
         if (-not $Client -or [string]::IsNullOrWhiteSpace($Url)) { return $null }
         $cts = [System.Threading.CancellationTokenSource]::new($TimeoutMs)
         $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
@@ -1024,7 +1034,7 @@ function global:Get-ArsenikNetworkContext {
             }
         }
         if ($metaClient) {
-            $rawMeta = & $fetchWithTimeout $metaClient 'https://speed.cloudflare.com/meta' 1500 -Referer 'https://speed.cloudflare.com/'
+            $rawMeta = & $fetchWithTimeout $metaClient 'https://speed.cloudflare.com/meta' $probeTimeoutMs -Referer 'https://speed.cloudflare.com/'
             if ($rawMeta -and $rawMeta.Trim().StartsWith('{')) {
                 $m = $rawMeta | ConvertFrom-Json -ErrorAction Stop
                 if ($m -and $m.clientIp) {
@@ -1051,7 +1061,7 @@ function global:Get-ArsenikNetworkContext {
 
     if (-not $metaOk -and $metaClient) {
         try {
-            $rawIp = & $fetchWithTimeout $metaClient 'https://ipinfo.io/json' 1500
+            $rawIp = & $fetchWithTimeout $metaClient 'https://ipinfo.io/json' $probeTimeoutMs
             if ($rawIp -and $rawIp.Trim().StartsWith('{')) {
                 $ip = $rawIp | ConvertFrom-Json -ErrorAction Stop
                 if ($ip -and $ip.ip) {
@@ -1069,7 +1079,7 @@ function global:Get-ArsenikNetworkContext {
     # Fallback External IPv4 via api4.ipify.org (<= 1500ms)
     if ($ctx.ExternalIp -eq '--' -and $metaClient) {
         try {
-            $rawV4 = & $fetchWithTimeout $metaClient 'https://api4.ipify.org' 1500
+            $rawV4 = & $fetchWithTimeout $metaClient 'https://api4.ipify.org' $probeTimeoutMs
             if (-not [string]::IsNullOrWhiteSpace($rawV4)) {
                 $parsedV4 = $null
                 if ([System.Net.IPAddress]::TryParse($rawV4.Trim(), [ref]$parsedV4) -and $parsedV4.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork) {
@@ -1082,7 +1092,7 @@ function global:Get-ArsenikNetworkContext {
     # External IPv6 via api6.ipify.org (<= 1500ms) ONLY when IPv6Enabled is $true
     if ($ctx.IPv6Enabled -and $metaClient) {
         try {
-            $rawV6 = & $fetchWithTimeout $metaClient 'https://api6.ipify.org' 1500
+            $rawV6 = & $fetchWithTimeout $metaClient 'https://api6.ipify.org' $probeTimeoutMs
             if (-not [string]::IsNullOrWhiteSpace($rawV6)) {
                 $parsedV6 = $null
                 if ([System.Net.IPAddress]::TryParse($rawV6.Trim(), [ref]$parsedV6) -and $parsedV6.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
@@ -1095,7 +1105,7 @@ function global:Get-ArsenikNetworkContext {
     # Fast DNS Protocol & PoP check via https://test.nextdns.io/ (<= 1500ms, only protocol & server PoP)
     if ($metaClient) {
         try {
-            $ndRaw = & $fetchWithTimeout $metaClient 'https://test.nextdns.io/' 1500 -AcceptJson
+            $ndRaw = & $fetchWithTimeout $metaClient 'https://test.nextdns.io/' $probeTimeoutMs -AcceptJson
             $ndObj = $null
             if (-not [string]::IsNullOrWhiteSpace($ndRaw)) {
                 if ($ndRaw.Trim().StartsWith('{')) {
@@ -1103,7 +1113,7 @@ function global:Get-ArsenikNetworkContext {
                 } else {
                     $xhrMatch = [regex]::Match($ndRaw, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
                     if ($xhrMatch.Success) {
-                        $ndRaw2 = & $fetchWithTimeout $metaClient $xhrMatch.Value 1500 -AcceptJson
+                        $ndRaw2 = & $fetchWithTimeout $metaClient $xhrMatch.Value $probeTimeoutMs -AcceptJson
                         if (-not [string]::IsNullOrWhiteSpace($ndRaw2) -and $ndRaw2.Trim().StartsWith('{')) {
                             $ndObj = $ndRaw2 | ConvertFrom-Json -ErrorAction SilentlyContinue
                         }
