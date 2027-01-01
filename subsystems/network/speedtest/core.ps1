@@ -23,8 +23,13 @@ function global:Test-BinaryTrust {
             if ($item.LinkType -and $item.Target) {
                 $target = $item.Target
                 if ($target -is [array]) { $target = $target[0] }
-                if (Test-Path -LiteralPath $target) {
-                    $resolvedPath = [System.IO.Path]::GetFullPath($target)
+                $candTarget = if ([System.IO.Path]::IsPathRooted([string]$target)) {
+                    [string]$target
+                } else {
+                    [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Split-Path -Parent $Path), [string]$target))
+                }
+                if (Test-Path -LiteralPath $candTarget) {
+                    $resolvedPath = $candTarget
                 }
             } elseif ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
                 if ([System.Environment]::Version.Major -ge 6) {

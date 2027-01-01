@@ -819,4 +819,59 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'P1_REGRESSIONS_OK:True'
     }
+
+    It 'T2.37: Wave 3 regressions (Sync-ArsenikUserEnv venv, dosya-hash SHA-256 prefix, zd relative path, ll HKLM, sansur-tara fallback)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\ps7\profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            # 1. Sync-ArsenikUserEnv preserves session-prepended venv Scripts at front of PATH
+            $fakeVenv = Join-Path ([IO.Path]::GetTempPath()) ('fake_venv_' + [guid]::NewGuid().ToString('N'))
+            $fakeScripts = Join-Path $fakeVenv 'Scripts'
+            $env:VIRTUAL_ENV = $fakeVenv
+            $env:PATH = "$fakeScripts;$env:PATH"
+            Sync-ArsenikUserEnv
+            $venvKeptFirst = ($env:PATH -split ';')[0].TrimEnd('\').Equals($fakeScripts.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+
+            # 2. dosya-hash accepts hyphenated SHA-256: prefix and avoids leaking __INVALID__
+            $tmpF = Join-Path ([IO.Path]::GetTempPath()) ('dh_' + [guid]::NewGuid().ToString('N') + '.txt')
+            [IO.File]::WriteAllText($tmpF, 'wave3')
+            $realH = (Get-FileHash -LiteralPath $tmpF -Algorithm SHA256).Hash
+            $dhOk = (dosya-hash -Path $tmpF -Expected "SHA-256:$realH" -Json | ConvertFrom-Json).Matched -eq $true
+            $dhBad = (dosya-hash -Path $tmpF -Expected 'not-hex!!' -Json | ConvertFrom-Json)
+            $noInvalidSentinel = ($dhBad.Matched -eq $false -and $dhBad.Expected -ne '__INVALID__')
+            Remove-Item -LiteralPath $tmpF -Force -ErrorAction SilentlyContinue
+
+            # 3. zd resolves relative StorePath against $PWD after Set-Location
+            $tmpD = Join-Path ([IO.Path]::GetTempPath()) ('zd_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpD -Force | Out-Null
+            $oldLoc = Get-Location
+            Set-Location -LiteralPath $tmpD
+            $zdRes = zd -AddPath $tmpD -StorePath '.\rel-frecency.json' -Json | ConvertFrom-Json
+            $zdOk = ($zdRes.Added -eq $true -and (Test-Path -LiteralPath (Join-Path $tmpD 'rel-frecency.json')))
+            Set-Location -LiteralPath $oldLoc.Path
+            Remove-Item -LiteralPath $tmpD -Recurse -Force -ErrorAction SilentlyContinue
+
+            # 4. ll works on HKLM:\ registry drive without ProviderPath crash
+            $llOk = $true
+            try {
+                Push-Location 'HKLM:\SOFTWARE'
+                $null = ll -ErrorAction Stop | Select-Object -First 1
+            } catch { $llOk = $false } finally { Pop-Location }
+
+            # 5. sansur-tara -Json falls back instead of returning empty TotalCount=0 when KaanUtil scan fn unavailable
+            function global:Get-KaanUtilRoot { 'C:\NonExistentKaanUtil' }
+            function global:Import-KaanProfileFunction { param($Name) $null = $Name; return $false }
+            function global:Invoke-WebRequest { param($Uri, [switch]$UseBasicParsing, $TimeoutSec, $ErrorAction) $null = $Uri, $UseBasicParsing, $TimeoutSec, $ErrorAction; [pscustomobject]@{ StatusCode = 200 } }
+            $stJson = sansur-tara -Json | ConvertFrom-Json
+            $stOk = ($stJson.TotalCount -eq 3)
+
+            Write-Output ("W3_OK:{0}" -f ($venvKeptFirst -and $dhOk -and $noInvalidSentinel -and $zdOk -and $llOk -and $stOk))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W3_OK:True'
+    }
 }

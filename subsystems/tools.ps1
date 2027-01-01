@@ -30,6 +30,8 @@ function global:Get-ArsenikLocalPlugin {
     if ([string]::IsNullOrWhiteSpace($LocalDir)) {
         $root = if ($global:ArsenikProfileRoot) { $global:ArsenikProfileRoot } else { Split-Path -Parent $PSScriptRoot }
         $LocalDir = Join-Path $root 'local'
+    } else {
+        $LocalDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LocalDir)
     }
 
     try {

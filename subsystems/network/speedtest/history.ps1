@@ -82,7 +82,7 @@ function global:Show-ArsenikSpeedHistory {
     )
 
     $histFile = if (-not [string]::IsNullOrWhiteSpace($HistoryPath)) {
-        $HistoryPath.Trim()
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($HistoryPath.Trim())
     } else {
         Get-ArsenikSpeedHistoryPath -ForRead
     }
@@ -147,6 +147,7 @@ function global:Show-ArsenikSpeedHistory {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($CsvExportPath)) {
+        $CsvExportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvExportPath.Trim())
         try {
             $csvDir = Split-Path -Parent $CsvExportPath
             if ($csvDir -and -not [System.IO.Directory]::Exists($csvDir)) { $null = New-Item -Path $csvDir -ItemType Directory -Force }

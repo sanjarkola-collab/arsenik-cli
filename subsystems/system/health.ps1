@@ -179,7 +179,11 @@ function global:driverguncelle {
                         $installer = $session.CreateUpdateInstaller()
                         $installer.Updates = $coll
                         $res = $installer.Install()
-                        Write-Host "  [OK] Surucu kurulumlari tamamlandi (Sonuc kodu: $($res.ResultCode))." -ForegroundColor Green
+                        if ([int]$res.ResultCode -eq 2) {
+                            Write-Host "  [OK] Surucu kurulumlari tamamlandi (Sonuc kodu: $($res.ResultCode))." -ForegroundColor Green
+                        } else {
+                            Write-Host "  [!] Surucu kurulumlari tam basarili degil (Sonuc kodu: $($res.ResultCode))." -ForegroundColor Yellow
+                        }
                     } elseif ($Install -and $isSimulation) {
                         Write-Host "  [SIM] DryRun/WhatIf aktif: COM surucu kurulumu simule edildi." -ForegroundColor DarkYellow
                     } elseif (-not $Install) {
@@ -200,13 +204,13 @@ function global:driverguncelle {
             Write-Host "  [!] Belirtilen surucu dizini bulunamadi: $DriversPath" -ForegroundColor Yellow
         } else {
             Write-Host ("  -> Yerel klasorden PnPUtil ile surucu yukleniyor: " + $DriversPath) -ForegroundColor Yellow
-            $infFiles = @(Get-ChildItem -Path $DriversPath -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)
+            $infFiles = @(Get-ChildItem -LiteralPath $DriversPath -Filter '*.inf' -Recurse -File -ErrorAction SilentlyContinue)
             if ($infFiles.Count -eq 0) {
                 Write-Host "  [!] Belirtilen klasorde hicbir .inf surucu dosyasi bulunamadi: $DriversPath" -ForegroundColor Yellow
             } else {
                 Write-Host ("  [*] {0} adet .inf surucu paketi tespit edildi." -f $infFiles.Count) -ForegroundColor Gray
                 # Dijital Imza / Authenticode Guvenlik Denetimi
-                $catFiles = @(Get-ChildItem -Path $DriversPath -Filter '*.cat' -Recurse -File -ErrorAction SilentlyContinue)
+                $catFiles = @(Get-ChildItem -LiteralPath $DriversPath -Filter '*.cat' -Recurse -File -ErrorAction SilentlyContinue)
                 $unsignedCount = 0
                 foreach ($cat in $catFiles) {
                     $sig = Get-AuthenticodeSignature -LiteralPath $cat.FullName -ErrorAction SilentlyContinue
@@ -242,6 +246,7 @@ function global:donanim-guncelle {
         Windows aygit ve donanim surucu tarama ve guncelleme motoru.
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '', Justification = 'Wrapper forwards ShouldProcess parameters directly to driverguncelle.')]
     param(
         [switch]$ProblemOnly,
         [switch]$Scan,
@@ -258,9 +263,7 @@ function global:donanim-guncelle {
         [switch]$Silent,
         [switch]$Force
     )
-    if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'donanim-guncelle')) {
-        driverguncelle @PSBoundParameters
-    }
+    driverguncelle @PSBoundParameters
 }
 
 function global:donanım-güncelle {
@@ -269,6 +272,7 @@ function global:donanım-güncelle {
         Windows aygit ve donanim surucu tarama ve guncelleme motoru (Turkce karakterli tam sarmalayici).
     #>
     [CmdletBinding(SupportsShouldProcess = $true)]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '', Justification = 'Wrapper forwards ShouldProcess parameters directly to driverguncelle.')]
     param(
         [switch]$ProblemOnly,
         [switch]$Scan,
@@ -447,7 +451,7 @@ function global:otokapat {
     $filteredArgs = @()
     if ($SureInput) {
         foreach ($arg in $SureInput) {
-            if ($arg -match '^-(Test|WhatIf|Confirm)$') {
+            if ([regex]::IsMatch($arg, '^-(?:Test|WhatIf)$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) {
                 $isSimulation = $true
             } elseif ($arg -match '^-Json$') {
                 $Json = $true
@@ -1131,11 +1135,23 @@ function global:yukselt {
     } else {
         $null
     }
+    $curPwd = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path
+    if (-not [string]::IsNullOrWhiteSpace($curPwd)) { $parts.Add('Set-Location -LiteralPath ' + (& $literal $curPwd) + ';') }
     if ($root) { $parts.Add('$env:KAANUTIL_HOME = ' + (& $literal $root) + ';') }
     $parts.Add('& ' + (& $literal $Komut))
     foreach ($argument in @($Argumanlar)) {
-        if ([string]::IsNullOrEmpty($argument)) { continue }
-        if ($argument -cmatch '^-[A-Za-z][A-Za-z0-9]*:?$') { $parts.Add($argument) } else { $parts.Add((& $literal $argument)) }
+        if ($null -eq $argument) { continue }
+        if ($argument -is [bool]) {
+            $parts.Add($(if ($argument) { '$true' } else { '$false' }))
+            continue
+        }
+        $argStr = [string]$argument
+        if ([string]::IsNullOrEmpty($argStr)) { continue }
+        if ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*:(?:\$true|\$false|true|false)$') {
+            $splitColon = $argStr -split ':', 2
+            $bLit = if ($splitColon[1] -imatch 'true') { '$true' } else { '$false' }
+            $parts.Add($splitColon[0] + ':' + $bLit)
+        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*:?$') { $parts.Add($argStr) } else { $parts.Add((& $literal $argStr)) }
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($parts -join ' ')))
     $shell = try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }

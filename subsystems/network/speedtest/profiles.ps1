@@ -1080,7 +1080,12 @@ function global:speedtest {
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $speedtestExe
         $psi.Arguments = if ($Json) {
-            '--accept-license --accept-gdpr -f json'
+            $baseArgs = @('--accept-license', '--accept-gdpr', '-f', 'json')
+            if ($CliArgs -and $CliArgs.Count -gt 0) {
+                $filteredCli = @($CliArgs | Where-Object { $_ -notin @('-f', '--format') })
+                $baseArgs += $filteredCli
+            }
+            (@($baseArgs | ForEach-Object { if (Get-Command -Name 'Format-ArsenikCliArgument' -CommandType Function -ErrorAction SilentlyContinue) { Format-ArsenikCliArgument -Value ([string]$_) } else { [string]$_ } }) -join ' ')
         } elseif ($CliArgs -and $CliArgs.Count -gt 0) {
             if (Get-Command -Name 'Format-ArsenikCliArgument' -CommandType Function -ErrorAction SilentlyContinue) {
                 (@($CliArgs | ForEach-Object { Format-ArsenikCliArgument -Value ([string]$_) }) -join ' ')
@@ -1093,6 +1098,10 @@ function global:speedtest {
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = [bool]$Json
         $psi.RedirectStandardError = [bool]$Json
+        if ($Json) {
+            $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
+        }
         $psi.CreateNoWindow = [bool]$Json
 
         $proc = $null

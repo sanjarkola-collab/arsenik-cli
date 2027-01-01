@@ -161,7 +161,7 @@ if ((Test-Path -LiteralPath (Join-Path $localRoot 'Microsoft.PowerShell_profile.
             Write-Host ('  [OK] SHA-256 dogrulandi: {0}...' -f $actualHash.Substring(0, 16)) -ForegroundColor Green
         }
 
-        Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
         $entryMatch = Get-ChildItem -LiteralPath $extractDir -Filter 'Microsoft.PowerShell_profile.ps1' -Recurse -File |
             Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName 'subsystems\core.ps1') } |
             Select-Object -First 1
@@ -223,19 +223,30 @@ try {
                 $srcDir = Join-Path $sourceRoot $dirName
                 if (Test-Path -LiteralPath $srcDir) {
                     $dstDir = Join-Path $ps5Dir $dirName
-                    if (Test-Path -LiteralPath $dstDir) { Remove-Item -LiteralPath $dstDir -Recurse -Force -ErrorAction SilentlyContinue }
-                    Copy-Item -Path $srcDir -Destination $ps5Dir -Recurse -Force
+                    if (Test-Path -LiteralPath $dstDir) {
+                        try {
+                            Remove-Item -LiteralPath $dstDir -Recurse -Force -ErrorAction Stop
+                        } catch {
+                            Write-Warning ("Eski dizin tam temizlenemedi ($dstDir): $($_.Exception.Message)")
+                        }
+                    }
+                    Copy-Item -LiteralPath $srcDir -Destination $ps5Dir -Recurse -Force
                 }
             }
         }
 
-        # Sync PowerShell 7+ delegation loaders
+        # Sync PowerShell 7+ and WinPS 5.1 env/PATH sync helper (profile.ps1) + PS7 delegation loader
         $ps7SourceDir = Join-Path $sourceRoot 'ps7'
-        foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
-            $src7 = Join-Path $ps7SourceDir $f
-            if (Test-Path -LiteralPath $src7) {
-                Copy-Item -LiteralPath $src7 -Destination (Join-Path $ps7Dir $f) -Force
+        $srcProfileHelper = Join-Path $ps7SourceDir 'profile.ps1'
+        if (Test-Path -LiteralPath $srcProfileHelper) {
+            Copy-Item -LiteralPath $srcProfileHelper -Destination (Join-Path $ps7Dir 'profile.ps1') -Force
+            if (-not $sameAsPs5) {
+                Copy-Item -LiteralPath $srcProfileHelper -Destination (Join-Path $ps5Dir 'profile.ps1') -Force
             }
+        }
+        $src7Loader = Join-Path $ps7SourceDir 'Microsoft.PowerShell_profile.ps1'
+        if (Test-Path -LiteralPath $src7Loader) {
+            Copy-Item -LiteralPath $src7Loader -Destination (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1') -Force
         }
 
         # Enforce UTF-8 BOM & Verify AST on all installed .ps1 files (recursive for modular subsystems)

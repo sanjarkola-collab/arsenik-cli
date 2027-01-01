@@ -127,16 +127,20 @@ function global:Get-ArsenikWingetUpgradeList {
     $rawItems = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     if ($sepIdx -gt 0) {
+        $rxOptsCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
         $header = $lines[$sepIdx - 1]
-        if ($header -match '(?i)^(?<NameCol>(?:Name|Ad|Isim)\s+)(?<IdCol>(?:Id|Kimlik|Tanitici)\s+)(?<VerCol>(?:Version|Surum)\s+)(?<AvailCol>(?:Available|Kullanilabilir)\s*)' -or
-            $header -match '(?i)^(?<NameCol>\S+\s+)(?<IdCol>\S+\s+)(?<VerCol>\S+\s+)(?<AvailCol>\S+\s*)') {
-            $nameWidth = $Matches['NameCol'].Length
-            $idWidth   = $Matches['IdCol'].Length
-            $verWidth  = $Matches['VerCol'].Length
+        $hdrMatch = [regex]::Match($header, '^(?<NameCol>(?:Name|Ad|Isim)\s+)(?<IdCol>(?:Id|Kimlik|Tanitici)\s+)(?<VerCol>(?:Version|Surum)\s+)(?<AvailCol>(?:Available|Kullanilabilir)\s*)', $rxOptsCI)
+        if (-not $hdrMatch.Success) {
+            $hdrMatch = [regex]::Match($header, '^(?<NameCol>\S+\s+)(?<IdCol>\S+\s+)(?<VerCol>\S+\s+)(?<AvailCol>\S+\s*)', $rxOptsCI)
+        }
+        if ($hdrMatch.Success) {
+            $nameWidth = $hdrMatch.Groups['NameCol'].Value.Length
+            $idWidth   = $hdrMatch.Groups['IdCol'].Value.Length
+            $verWidth  = $hdrMatch.Groups['VerCol'].Value.Length
             $rowPattern = "^(?<Name>.{0,$nameWidth})(?<Id>.{0,$idWidth})(?<Ver>.{0,$verWidth})(?<Avail>.*)$"
             for ($i = $sepIdx + 1; $i -lt $lines.Count; $i++) {
                 $line = $lines[$i]
-                if ([string]::IsNullOrWhiteSpace($line) -or $line -match '(?i)^\d+\s+(?:upgrades available|yukseltme var|guncellestirme kullanilabilir|paket)') { break }
+                if ([string]::IsNullOrWhiteSpace($line) -or [regex]::IsMatch($line, '^\d+\s+(?:upgrades available|yukseltme var|guncellestirme kullanilabilir|paket)', $rxOptsCI)) { break }
                 if ($line -match $rowPattern) {
                     $pName = $Matches['Name'].Trim()
                     $packageId = $Matches['Id'].Trim()
@@ -151,7 +155,7 @@ function global:Get-ArsenikWingetUpgradeList {
         if ($rawItems.Count -eq 0) {
             for ($i = $sepIdx + 1; $i -lt $lines.Count; $i++) {
                 $line = $lines[$i]
-                if ([string]::IsNullOrWhiteSpace($line) -or $line -match '(?i)^\d+\s+(?:upgrades available|yukseltme var|guncellestirme kullanilabilir|paket)') { break }
+                if ([string]::IsNullOrWhiteSpace($line) -or [regex]::IsMatch($line, '^\d+\s+(?:upgrades available|yukseltme var|guncellestirme kullanilabilir|paket)', $rxOptsCI)) { break }
                 if ($line -cmatch '^\s*(?<Name>.+?)\s{2,}(?<Id>[A-Za-z0-9_\-\.\\]+)\s{2,}(?<Ver>\S+)\s{2,}(?<Avail>\S+)') {
                     $pName = $Matches['Name'].Trim()
                     $packageId = $Matches['Id'].Trim()
@@ -169,7 +173,7 @@ function global:Get-ArsenikWingetUpgradeList {
     foreach ($item in $rawItems) {
         $idx++
         $isUserPortable = Test-ArsenikUserPortablePackage -PackageId $item.Id
-        $reqAdmin = (-not $isUserPortable) -and (($item.Id -in $adminPackages) -or ($item.Id -match 'Docker|VPN|Runtime|Oracle|Java|System|Driver|Postman|PowerToys'))
+        $reqAdmin = (-not $isUserPortable) -and (($item.Id -in $adminPackages) -or [regex]::IsMatch([string]$item.Id, 'Docker|VPN|Runtime|Oracle|Java|System|Driver|Postman|PowerToys', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
         $hasConflict = $false
         if ($processHints.ContainsKey($item.Id)) {
             foreach ($procName in $processHints[$item.Id]) {
@@ -248,7 +252,8 @@ function global:Invoke-ArsenikWingetUpgrade {
         $code = $procRes.ExitCode
         $cleanLog = Remove-ArsenikAnsiAndSpinner -Text $procRes.CombinedLog
 
-        if ((-not $procRes.TimedOut) -and ($code -eq -1978335107 -or $cleanLog -match '(?i)0x8A15007D|ADMIN_CONTEXT_ACTION_PROHIBITED') -and $effectiveIsAdmin -and -not $deElevateTried) {
+        $rxCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        if ((-not $procRes.TimedOut) -and ($code -eq -1978335107 -or [regex]::IsMatch($cleanLog, '0x8A15007D|ADMIN_CONTEXT_ACTION_PROHIBITED', $rxCI)) -and $effectiveIsAdmin -and -not $deElevateTried) {
             $deElevateTried = $true
             $runDeElevated = $true
             $procRes = & $invokeRunner $true
@@ -260,7 +265,7 @@ function global:Invoke-ArsenikWingetUpgrade {
             $usedDeElevation = $true
         }
 
-        $isLock = (-not $procRes.TimedOut) -and ($code -eq -1978335164 -or $code -eq 1618 -or $cleanLog -match '(?i)0x8A150044|another installation|\b1618\b')
+        $isLock = (-not $procRes.TimedOut) -and ($code -eq -1978335164 -or $code -eq 1618 -or [regex]::IsMatch($cleanLog, '0x8A150044|another installation|\b1618\b', $rxCI))
     } while ($isLock -and $attempt -lt $maxAttempts)
 
     $sw.Stop()
@@ -294,25 +299,26 @@ function global:Invoke-ArsenikWingetUpgrade {
     } else {
         $isSuccess = $false
         $statusName = 'Basarisiz'
-        if ($code -eq -1978335107 -or $cleanLog -match '(?i)0x8A15007D|ADMIN_CONTEXT_ACTION_PROHIBITED') {
+        $rxCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        if ($code -eq -1978335107 -or [regex]::IsMatch($cleanLog, '0x8A15007D|ADMIN_CONTEXT_ACTION_PROHIBITED', $rxCI)) {
             $reason = 'Yonetici oturumunda kullanici-kapsamli (portable) paket guncellenemiyor; standart (Admin olmayan) terminalde calistirin (0x8A15007D)'
         } elseif ($code -eq 1618 -or $cleanLog -match '\b1618\b') {
             $reason = 'MSI yukleyici mesgul / baska kurulum suruyor (1618)'
         } elseif ($isLock) {
             $reason = 'Kaynak kilitli / baska kurulum suruyor (0x8A150044)'
-        } elseif ($code -eq -1978335231 -or $cleanLog -match '(?i)0x8A150001') {
+        } elseif ($code -eq -1978335231 -or [regex]::IsMatch($cleanLog, '0x8A150001', $rxCI)) {
             $reason = 'WinGet dahili hatasi (0x8A150001)'
-        } elseif ($code -eq -1978335217 -or $cleanLog -match '(?i)0x8A15000F') {
+        } elseif ($code -eq -1978335217 -or [regex]::IsMatch($cleanLog, '0x8A15000F', $rxCI)) {
             $reason = 'Kaynak verisi eksik veya bulunamadi (0x8A15000F)'
-        } elseif ($code -eq -1978335138 -or $cleanLog -match '(?i)0x8A15005E') {
+        } elseif ($code -eq -1978335138 -or [regex]::IsMatch($cleanLog, '0x8A15005E', $rxCI)) {
             $reason = 'Kaynak veya sertifika uyusmazligi (0x8A15005E)'
-        } elseif ($code -eq -2147024891 -or $cleanLog -match '(?i)0x80070005|Access is denied|Erisim engellendi') {
+        } elseif ($code -eq -2147024891 -or [regex]::IsMatch($cleanLog, '0x80070005|Access is denied|Erisim engellendi', $rxCI)) {
             $reason = 'Yonetici yetkisi gerekiyor (0x80070005)'
-        } elseif ($cleanLog -match '(?i)running|close|calisiyor') {
+        } elseif ([regex]::IsMatch($cleanLog, 'running|close|calisiyor', $rxCI)) {
             $reason = 'Uygulama arka planda calisiyor'
-        } elseif ($cleanLog -match '(?i)hash|checksum') {
+        } elseif ([regex]::IsMatch($cleanLog, 'hash|checksum', $rxCI)) {
             $reason = 'Indirme karmasi (Hash) uyusmazligi'
-        } elseif ($cleanLog -match '(?i)pinned|sabitlenmis') {
+        } elseif ([regex]::IsMatch($cleanLog, 'pinned|sabitlenmis', $rxCI)) {
             $reason = 'Paket sabitlenmis (Pinned)'
         } else {
             $reason = "Kurulum hatasi (Cikis kodu: $code)"
@@ -426,7 +432,8 @@ function global:guncelle {
     $packages = @(Get-ArsenikWingetUpgradeList -WingetExe $wingetExe -IncludeUnknown:$IncludeUnknown -Source $Source -TimeoutSeconds $scanTimeout | ForEach-Object { $_ })
 
     if (-not [string]::IsNullOrWhiteSpace($Id)) {
-        $idPattern = [System.Management.Automation.WildcardPattern]::new("*$Id*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
+        $escId = [System.Management.Automation.WildcardPattern]::Escape($Id)
+        $idPattern = [System.Management.Automation.WildcardPattern]::new("*$escId*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
         $eslesen = @($packages | Where-Object { $idPattern.IsMatch([string]$_.Id) -or $idPattern.IsMatch([string]$_.Name) })
         $packages = [System.Collections.Generic.List[PSCustomObject]]::new()
         foreach ($e in $eslesen) { $packages.Add($e) | Out-Null }
@@ -442,7 +449,8 @@ function global:guncelle {
         foreach ($p in $packages) {
             $skip = $false
             foreach ($ex in $Exclude) {
-                $exPat = [System.Management.Automation.WildcardPattern]::new("*$ex*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
+                $escEx = [System.Management.Automation.WildcardPattern]::Escape($ex)
+                $exPat = [System.Management.Automation.WildcardPattern]::new("*$escEx*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
                 if ($exPat.IsMatch([string]$p.Id) -or $exPat.IsMatch([string]$p.Name)) { $skip = $true; break }
             }
             if (-not $skip) { $kept.Add($p) | Out-Null }
@@ -527,6 +535,11 @@ function global:guncelle {
     $totalDownloadedMB = [double]0.0
     $results = [System.Collections.Generic.List[PSCustomObject]]::new()
 
+    if (-not $isSimulation -and -not $ListOnly -and -not $PSCmdlet.ShouldProcess('Sistem paketleri (WinGet/CLI/Surucu/Sistem)', 'guncelle')) {
+        if ($PassThru) { return (& $newSummary -Ok $true -Tot $packages.Count) }
+        return
+    }
+
     if (-not $isSimulation -and $packages.Count -gt 0) {
         if (-not $Silent -and -not $Auto -and -not $Id -and -not $Kapat -and [Environment]::UserInteractive) {
             if (-not $isAdmin -and $hasAdminPackage) {
@@ -551,6 +564,13 @@ function global:guncelle {
                 if ($IncludeUnknown) { $upArgs += '-IncludeUnknown' }
                 if ($Source) { $upArgs += @('-Source', $Source) }
                 if ($RefreshSources) { $upArgs += '-RefreshSources' }
+                if ($Force) { $upArgs += '-Force' }
+                if ($Silent) { $upArgs += '-Silent' }
+                if ($Kapat) { $upArgs += '-Kapat' }
+                if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) { $upArgs += @('-TimeoutSeconds', [string]$TimeoutSeconds) }
+                foreach ($exItem in @($Exclude)) {
+                    if (-not [string]::IsNullOrWhiteSpace($exItem)) { $upArgs += @('-Exclude', $exItem) }
+                }
                 yukselt guncelle @upArgs
                 if ($PassThru) { return (& $newSummary -Ok $true) }
                 return
@@ -562,7 +582,8 @@ function global:guncelle {
                         $nums = @($targetInput -split ',' | ForEach-Object { [int]$_.Trim() })
                         $filt = @($packages | Where-Object { $_.Index -in $nums })
                     } else {
-                        $patt = [System.Management.Automation.WildcardPattern]::new("*$targetInput*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
+                        $escTarget = [System.Management.Automation.WildcardPattern]::Escape($targetInput)
+                        $patt = [System.Management.Automation.WildcardPattern]::new("*$escTarget*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
                         $filt = @($packages | Where-Object { $patt.IsMatch([string]$_.Id) -or $patt.IsMatch([string]$_.Name) })
                     }
                     if ($filt.Count -gt 0) {
@@ -582,7 +603,8 @@ function global:guncelle {
                         $nums = @($exInput -split ',' | ForEach-Object { [int]$_.Trim() })
                         foreach ($p in $packages) { if ($p.Index -notin $nums) { $kept.Add($p) | Out-Null } }
                     } else {
-                        $patt = [System.Management.Automation.WildcardPattern]::new("*$exInput*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
+                        $escExIn = [System.Management.Automation.WildcardPattern]::Escape($exInput)
+                        $patt = [System.Management.Automation.WildcardPattern]::new("*$escExIn*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
                         foreach ($p in $packages) { if (-not $patt.IsMatch([string]$p.Id) -and -not $patt.IsMatch([string]$p.Name)) { $kept.Add($p) | Out-Null } }
                     }
                     $packages = $kept
@@ -748,6 +770,14 @@ function global:guncelle {
             Write-Host ("   {0,-17} {1,-22} {2} {3,-24} {4}" -f $item.Tier, (Format-ArsenikTruncate -Text $item.Component -MaxLength 22), $badge, (Format-ArsenikTruncate -Text $item.Action -MaxLength 24), (Format-ArsenikTruncate -Text $item.Diagnostic -MaxLength 28))
         }
         Write-Host ''
+
+        # Tier 2-4 basarisizliklarini $failCount toplamina ekle (-Kapat, history ve -PassThru guvenligi)
+        foreach ($er in $executiveReport) {
+            if ($er.Tier -ne '[Tier 1: Apps]' -and ($er.Status -in @('Basarisiz', 'Zaman Asimi'))) {
+                $failCount++
+                $failedIds.Add("$($er.Tier) $($er.Component)")
+            }
+        }
     } else {
         $runSw.Stop()
         Write-ArsenikSection -Title 'GUNCELLEME OZET RAPORU' -Accent 'Cyan'
