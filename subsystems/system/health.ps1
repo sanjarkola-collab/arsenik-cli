@@ -673,9 +673,17 @@ function global:otokapat {
 function global:iptalkapat {
     [CmdletBinding()]
     param()
+    $shutdownExe = Join-Path $env:SystemRoot 'System32\shutdown.exe'
     $global:LASTEXITCODE = 0
-    shutdown.exe /a 2>$null
-    Write-Host ("`n  {0} Zamanlanmis bilgisayar kapatma islemi iptal edildi.`n" -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'))
+    & $shutdownExe /a 2>$null
+    $exitCode = [int]$LASTEXITCODE
+    if ($exitCode -eq 0) {
+        Write-Host ("`n  {0} Zamanlanmis bilgisayar kapatma islemi iptal edildi.`n" -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'))
+    } elseif ($exitCode -eq 1116) {
+        Write-Host ("`n  {0} Iptal edilecek zamanlanmis bir kapatma islemi bulunamadi.`n" -f (Format-ArsenikBadge -Text 'INFO' -Level 'Info'))
+    } else {
+        Write-Host ("`n  {0} Zamanlanmis kapatma iptal edilemedi (Hata kodu: {1}).`n" -f (Format-ArsenikBadge -Text 'WARN' -Level 'Warn'), $exitCode)
+    }
 }
 
 function global:Test-KaanTrustedPath {
@@ -814,11 +822,24 @@ function global:temizle {
     }
 
     if ($IncludePrefetch -and -not $DryRun -and (Test-Path -LiteralPath "$env:SystemRoot\Prefetch")) {
-        Get-ChildItem -LiteralPath "$env:SystemRoot\Prefetch" -Force -ErrorAction SilentlyContinue |
-            Remove-Item -Force -ErrorAction SilentlyContinue
-        $prefetchCleaned = $true
+        $pfItems = @(Get-ChildItem -LiteralPath "$env:SystemRoot\Prefetch" -Force -ErrorAction SilentlyContinue)
+        $pfFailed = 0
+        $pfRemoved = 0
+        foreach ($pf in $pfItems) {
+            try {
+                Remove-Item -LiteralPath $pf.FullName -Force -ErrorAction Stop
+                $pfRemoved++
+            } catch {
+                $pfFailed++
+            }
+        }
+        $prefetchCleaned = ($pfFailed -eq 0 -and ($pfRemoved -gt 0 -or $pfItems.Count -eq 0))
         if (-not $Json) {
-            Write-Host "  [!] Prefetch temizlendi - ilk acilislar bir sureligine YAVASLAYACAK." -ForegroundColor DarkYellow
+            if ($prefetchCleaned) {
+                Write-Host "  [!] Prefetch temizlendi ($pfRemoved oge) - ilk acilislar bir sureligine YAVASLAYACAK." -ForegroundColor DarkYellow
+            } else {
+                Write-Host "  [!] Prefetch kismen veya hic temizlenemedi ($pfRemoved silindi, $pfFailed engellendi; yonetici yetkisi gerekebilir)." -ForegroundColor Yellow
+            }
         }
     }
 
@@ -1199,11 +1220,13 @@ function global:yukselt {
         }
         $argStr = [string]$argument
         if ([string]::IsNullOrEmpty($argStr)) { continue }
-        if ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*:(?:\$true|\$false|true|false)$') {
+        if ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9_]*:(?:\$true|\$false|true|false)$') {
             $splitColon = $argStr -split ':', 2
             $bLit = if ($splitColon[1] -imatch 'true') { '$true' } else { '$false' }
             $parts.Add($splitColon[0] + ':' + $bLit)
-        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*:$' -and ($ai + 1) -lt $argArr.Count) {
+        } elseif ($argStr -cmatch '^(-[A-Za-z][A-Za-z0-9_]*):(.+)$') {
+            $parts.Add($Matches[1] + ':' + (& $literal $Matches[2]))
+        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9_]*:$' -and ($ai + 1) -lt $argArr.Count) {
             $nextArg = $argArr[$ai + 1]
             $ai++
             if ($nextArg -is [bool]) {
@@ -1213,7 +1236,7 @@ function global:yukselt {
             } else {
                 $parts.Add($argStr + (& $literal ([string]$nextArg)))
             }
-        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9]*$') { $parts.Add($argStr) } else { $parts.Add((& $literal $argStr)) }
+        } elseif ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9_]*$') { $parts.Add($argStr) } else { $parts.Add((& $literal $argStr)) }
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($parts -join ' ')))
     $shell = try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }

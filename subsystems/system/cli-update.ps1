@@ -627,6 +627,7 @@ function global:cliguncelle {
                 $cleanLog = Remove-ArsenikAnsiAndSpinner -Text $scanProc.CombinedLog
                 $outdatedCount = 0
                 $hasRegistryErr = $false
+                $parsedNpmJson = $false
                 if ($cleanOut -and $cleanOut.Trim().StartsWith('{')) {
                     try {
                         $json = $cleanOut | ConvertFrom-Json
@@ -635,6 +636,7 @@ function global:cliguncelle {
                                 $hasRegistryErr = $true
                             } else {
                                 $outdatedCount = @($json.PSObject.Properties).Count
+                                $parsedNpmJson = $true
                             }
                         }
                     } catch { $null = $_ }
@@ -653,6 +655,10 @@ function global:cliguncelle {
                     $rowStatus = 'Kismi Tarama'
                     $rowAction = "npm ls -g ($($lsInfo.Valid.Count) gecerli, $($lsInfo.Skipped) dislandi)"
                     $rowDiag   = 'Kismi Tarama (ENOVERSIONS / kisitli paket)'
+                } elseif (-not $parsedNpmJson -and $scanProc.ExitCode -ne 0) {
+                    $rowStatus = 'Kontrol Edilemedi'
+                    $rowAction = 'npm -g outdated'
+                    $rowDiag   = $scanProc.Diagnostic
                 } elseif ($outdatedCount -gt 0) {
                     $rowStatus = 'Guncelleme Var'
                     $rowAction = "npm -g outdated ($outdatedCount paket)"
@@ -806,17 +812,25 @@ function global:cliguncelle {
                 }
                 $cleanPipOut = Remove-ArsenikAnsiAndSpinner -Text $scanProc.Output
                 $outdatedCount = 0
+                $parsedPipJson = $false
                 $arrIdx = $cleanPipOut.IndexOf('[')
                 if ($arrIdx -ge 0) {
                     try {
                         $json = $cleanPipOut.Substring($arrIdx) | ConvertFrom-Json
-                        if ($json) { $outdatedCount = @($json).Count }
+                        if ($null -ne $json) {
+                            $outdatedCount = @($json).Count
+                            $parsedPipJson = $true
+                        }
                     } catch { $null = $_ }
                 }
                 if ($scanProc.TimedOut) {
                     $rowStatus = 'Tarama Siniri (5s)'
                     $rowAction = 'pip list --outdated (5s siniri)'
                     $rowDiag   = 'Tarama Siniri (5s)'
+                } elseif (-not $parsedPipJson -and $scanProc.ExitCode -ne 0) {
+                    $rowStatus = 'Kontrol Edilemedi'
+                    $rowAction = if ($uvExe -and $resolvedPython) { 'uv pip list --outdated' } else { 'pip list --outdated' }
+                    $rowDiag   = $scanProc.Diagnostic
                 } else {
                     $rowStatus = if ($outdatedCount -gt 0) { 'Guncelleme Var' } else { 'Guncel' }
                     $rowAction = if ($uvExe -and $resolvedPython) { "uv pip list --outdated ($outdatedCount paket)" } else { "pip list --outdated ($outdatedCount paket)" }

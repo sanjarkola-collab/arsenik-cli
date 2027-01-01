@@ -28,7 +28,8 @@ function global:Get-ArsenikLocalPlugin {
     )
 
     if ([string]::IsNullOrWhiteSpace($LocalDir)) {
-        $root = if ($global:ArsenikProfileRoot) { $global:ArsenikProfileRoot } else { Split-Path -Parent $PSScriptRoot }
+        $profRootVar = $ExecutionContext.SessionState.PSVariable.GetValue('global:ArsenikProfileRoot')
+        $root = if (-not [string]::IsNullOrWhiteSpace([string]$profRootVar)) { [string]$profRootVar } else { Split-Path -Parent $PSScriptRoot }
         $LocalDir = Join-Path $root 'local'
     } else {
         $LocalDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($LocalDir)

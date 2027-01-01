@@ -92,9 +92,11 @@ function global:Get-ArsenikSpeedProfileVerdict {
     if ([string]::IsNullOrWhiteSpace($wfGrade) -or $wfGrade -eq 'Olculemedi') { $wfGrade = [string](& $getP $Waveform 'Grade') }
     $gradeRank = switch ($wfGrade) { 'A+' { 5 } 'A' { 4 } 'B' { 3 } 'C' { 2 } 'D' { 1 } 'F' { 0 } default { -1 } }
 
-    $pingVal = & $getP $PingZero 'BestAvgMs'
-    $p95Val  = & $getP $PingZero 'BestP95Ms'
-    $jitVal  = & $getP $PingZero 'JitterMs'
+    $pingStatus = [string](& $getP $PingZero 'Status')
+    $pingOk = ($pingStatus -eq 'Success')
+    $pingVal = if ($pingOk) { & $getP $PingZero 'BestAvgMs' } else { $null }
+    $p95Val  = if ($pingOk) { & $getP $PingZero 'BestP95Ms' } else { $null }
+    $jitVal  = if ($pingOk) { & $getP $PingZero 'JitterMs' } else { $null }
     if ($null -eq $jitVal) { $jitVal = & $getP $Cloudflare 'JitterMs' }
     if ($null -eq $jitVal) { $jitVal = & $getP $Ookla 'JitterMs' }
     $fastPct = & $getP $FastCom 'ThrottlePct'

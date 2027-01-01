@@ -445,10 +445,11 @@ function global:guncelle {
     }
 
     if ($Exclude -and $Exclude.Count -gt 0 -and $packages.Count -gt 0) {
+        $expandedExclude = @($Exclude | ForEach-Object { ([string]$_) -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         $kept = [System.Collections.Generic.List[PSCustomObject]]::new()
         foreach ($p in $packages) {
             $skip = $false
-            foreach ($ex in $Exclude) {
+            foreach ($ex in $expandedExclude) {
                 $escEx = [System.Management.Automation.WildcardPattern]::Escape($ex)
                 $exPat = [System.Management.Automation.WildcardPattern]::new("*$escEx*", [System.Management.Automation.WildcardOptions]'IgnoreCase, CultureInvariant')
                 if ($exPat.IsMatch([string]$p.Id) -or $exPat.IsMatch([string]$p.Name)) { $skip = $true; break }
@@ -542,7 +543,8 @@ function global:guncelle {
     }
 
     if (-not $isSimulation -and $packages.Count -gt 0) {
-        if (-not $Silent -and -not $Auto -and -not $Id -and -not $Kapat -and [Environment]::UserInteractive) {
+        $exClean = @($Exclude | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if (-not $Silent -and -not $Auto -and -not $Id -and -not $Kapat -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
             if (-not $isAdmin -and $hasAdminPackage) {
                 Write-Host "  [!] Bazi paketler Yonetici (Admin/UAC) izni gerektirir; standart oturumda takilabilir." -ForegroundColor Yellow
             }
@@ -569,8 +571,8 @@ function global:guncelle {
                 if ($Silent) { $upArgs += '-Silent' }
                 if ($Kapat) { $upArgs += '-Kapat' }
                 if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) { $upArgs += @('-TimeoutSeconds', [string]$TimeoutSeconds) }
-                foreach ($exItem in @($Exclude)) {
-                    if (-not [string]::IsNullOrWhiteSpace($exItem)) { $upArgs += @('-Exclude', $exItem) }
+                if ($exClean.Count -gt 0) {
+                    $upArgs += @('-Exclude', ($exClean -join ','))
                 }
                 yukselt guncelle @upArgs
                 if ($PassThru) { return (& $newSummary -Ok $true) }
@@ -704,7 +706,7 @@ function global:guncelle {
                     Write-Host ("     {0} Defender imzalari guncellendi." -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'))
                     $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Defender Antivirus'; Status = 'Basarili'; Action = 'Update-MpSignature'; Diagnostic = 'Basarili' })
                 } catch {
-                    Write-Host ("     {0} Defender imzalari guncellenemedi: {1}" -f (Format-ArsenikBadge -Text 'HATA' -Level 'Fail'), $_.Exception.Message)
+                    Write-Host ("     {0} Defender imzalari guncellenemedi: {1}" -f (Format-ArsenikBadge -Text 'HATA' -Level 'Err'), $_.Exception.Message)
                     $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Defender Antivirus'; Status = 'Basarisiz'; Action = 'Update-MpSignature'; Diagnostic = $_.Exception.Message })
                 }
             } else {

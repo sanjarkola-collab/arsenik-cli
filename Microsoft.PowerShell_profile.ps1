@@ -505,6 +505,34 @@ function global:Invoke-ArsenikLazy {
         $cmdInfo
     }
 
+    # Zero-throw parameter resolver (exact -> alias -> unique prefix) avoiding ResolveParameter $Error pollution
+    $resolveParamMeta = {
+        param([object]$CmdInfoObj, [string]$RawName)
+        if ($null -eq $CmdInfoObj -or $null -eq $CmdInfoObj.Parameters -or [string]::IsNullOrEmpty($RawName)) { return $null }
+        foreach ($kv in $CmdInfoObj.Parameters.GetEnumerator()) {
+            if ([string]::Equals($kv.Key, $RawName, [StringComparison]::OrdinalIgnoreCase)) { return $kv.Value }
+        }
+        foreach ($kv in $CmdInfoObj.Parameters.GetEnumerator()) {
+            if ($kv.Value.Aliases) {
+                foreach ($alName in $kv.Value.Aliases) {
+                    if ([string]::Equals([string]$alName, $RawName, [StringComparison]::OrdinalIgnoreCase)) { return $kv.Value }
+                }
+            }
+        }
+        $prefixMatch = $null
+        $prefixCount = 0
+        foreach ($kv in $CmdInfoObj.Parameters.GetEnumerator()) {
+            if ($kv.Key.StartsWith($RawName, [StringComparison]::OrdinalIgnoreCase)) {
+                $prefixMatch = $kv.Value
+                $prefixCount++
+                if ($prefixCount -gt 1) { return $null }
+            }
+        }
+        if ($prefixCount -eq 1) { return $prefixMatch }
+        return $null
+    }
+    $hasCmdletBinding = ($null -ne $paramCmd -and $paramCmd.CmdletBinding -eq $true)
+
     # -- Fast & Robust Parameter Normalization (Dual Splatting Pattern) --
     $splatNamed = @{}
     $remArgs = [System.Collections.Generic.List[object]]::new()
@@ -535,24 +563,23 @@ function global:Invoke-ArsenikLazy {
                 $rawName = $item.Substring(1, $item.Length - 2)
                 $nextVal = $Arguments[$i + 1]
 
-                $meta = $null
-                if ($paramCmd -and $paramCmd.Parameters) {
-                    try { $meta = $paramCmd.ResolveParameter($rawName) } catch { $null = $_ }
-                }
+                $meta = & $resolveParamMeta $paramCmd $rawName
+                $isCommonSwitch = ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonSwitchParams))
+                $isCommonValue  = ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonValueParams))
 
                 $paramName = if ($meta) { $meta.Name } else { $rawName }
                 $isSwitch = if ($meta) {
                     $meta.ParameterType -eq [System.Management.Automation.SwitchParameter] -or $meta.ParameterType -eq [bool]
-                } elseif ($rawName -in $global:ArsenikCommonSwitchParams) {
+                } elseif ($isCommonSwitch) {
                     $true
                 } else {
                     $false
                 }
 
                 $isBoolVal = ($nextVal -is [bool]) -or
-                             (($isSwitch -or (-not $meta -and $rawName -notin $global:ArsenikCommonValueParams)) -and ($nextVal -in @('True', 'False', '$true', '$false', 0, 1, '0', '1')))
+                             (($isSwitch -or (-not $meta -and $hasCmdletBinding -and -not $isCommonValue)) -and ($nextVal -in @('True', 'False', '$true', '$false', 0, 1, '0', '1')))
 
-                if ($isBoolVal) {
+                if ($isBoolVal -and ($meta -or $isCommonSwitch)) {
                     $boolVal = if ($nextVal -is [bool]) {
                         $nextVal
                     } elseif ($nextVal -in @(1, '1', 'True', '$true')) {
@@ -563,7 +590,7 @@ function global:Invoke-ArsenikLazy {
                     $splatNamed[$paramName] = $boolVal
                     $i += 2
                     continue
-                } elseif (($meta -and -not $isSwitch) -or ($rawName -in $global:ArsenikCommonValueParams)) {
+                } elseif (($meta -and -not $isSwitch) -or $isCommonValue) {
                     $splatNamed[$paramName] = $nextVal
                     $i += 2
                     continue
@@ -573,10 +600,7 @@ function global:Invoke-ArsenikLazy {
             # Case B: Standard named parameter or switch (including PS Common Parameters)
             if ($item -is [string] -and $item.Length -ge 2 -and $item.StartsWith('-') -and -not $item.EndsWith(':')) {
                 $rawName = $item.Substring(1)
-                $meta = $null
-                if ($paramCmd -and $paramCmd.Parameters) {
-                    try { $meta = $paramCmd.ResolveParameter($rawName) } catch { $null = $_ }
-                }
+                $meta = & $resolveParamMeta $paramCmd $rawName
 
                 if ($meta) {
                     if ($meta.ParameterType -eq [System.Management.Automation.SwitchParameter]) {
@@ -588,11 +612,11 @@ function global:Invoke-ArsenikLazy {
                         $i += 2
                         continue
                     }
-                } elseif ($rawName -in $global:ArsenikCommonSwitchParams) {
+                } elseif ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonSwitchParams)) {
                     $splatNamed[$rawName] = $true
                     $i++
                     continue
-                } elseif (($rawName -in $global:ArsenikCommonValueParams) -and ($i + 1) -lt $count) {
+                } elseif ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonValueParams) -and ($i + 1) -lt $count) {
                     $splatNamed[$rawName] = $Arguments[$i + 1]
                     $i += 2
                     continue
@@ -824,7 +848,11 @@ function global:Get-ArsenikGitBranch {
                 $branchName = $null
                 if ($head -match '^ref:\s*refs/heads/(.+)$') {
                     $branchName = $matches[1].Trim()
-                } elseif ($head.Length -ge 7) {
+                } elseif ($head -match '^ref:\s*refs/tags/(.+)$') {
+                    $branchName = 'tag:' + $matches[1].Trim()
+                } elseif ($head -match '^ref:\s*(.+)$') {
+                    $branchName = $matches[1].Trim()
+                } elseif ($head -cmatch '^[0-9a-fA-F]{7,40}$') {
                     $branchName = $head.Substring(0, 7)
                 }
                 if ($branchName) {
@@ -1017,15 +1045,20 @@ function global:reload-profile {
     $global:ArsenikLastHistId = -1
     $global:ArsenikFzfExe = $null
     $script:ArsenikChromeExe = $null
+    $script:ArsenikEzaExe = $null
     $script:ArsenikEzaChecked = $false
+    $script:ArsenikBatExe = $null
     $script:ArsenikBatChecked = $false
+    $script:ArsenikFdExe = $null
     $script:ArsenikFdChecked = $false
     if ($global:ArsenikLoadedSubsystems) { $global:ArsenikLoadedSubsystems.Clear() }
 
-    $profDir = if ($global:ArsenikProfileRoot) { $global:ArsenikProfileRoot } else { Split-Path -Parent $PROFILE }
-    $envSync = Join-Path $profDir 'profile.ps1'
-    if ([System.IO.File]::Exists($envSync)) { . $envSync }
+    $profDir = if ($global:ArsenikProfileRoot) { $global:ArsenikProfileRoot } elseif (-not [string]::IsNullOrWhiteSpace($PROFILE)) { Split-Path -Parent $PROFILE } else { $null }
+    if ($profDir) {
+        $envSync = Join-Path $profDir 'profile.ps1'
+        if ([System.IO.File]::Exists($envSync)) { . $envSync }
+    }
     if (Test-Path 'Function:\Sync-ArsenikUserEnv') { Sync-ArsenikUserEnv }
-    . $PROFILE
+    if (-not [string]::IsNullOrWhiteSpace($PROFILE) -and [System.IO.File]::Exists($PROFILE)) { . $PROFILE }
     Write-Host '  [OK] Arsenik profili, env degiskenleri ve alt sistemler yeniden yuklendi.' -ForegroundColor Green
 }
