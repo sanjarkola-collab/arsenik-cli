@@ -899,6 +899,10 @@ function global:prompt {
     $lastSuccess = $?
     $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
     $lastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
+    $curErrRef = if ($Error.Count -gt 0) { $Error[0] } else { $null }
+    $prevErrRef = if (Test-Path -LiteralPath 'Variable:\global:ArsenikLastErrorRef') { $global:ArsenikLastErrorRef } else { $null }
+    $isNewCmdletErr = ($null -ne $curErrRef -and -not [object]::ReferenceEquals($curErrRef, $prevErrRef) -and $curErrRef.FullyQualifiedErrorId -ne 'NativeCommandExit')
+    $global:ArsenikLastErrorRef = $curErrRef
     if (-not (Test-Path -LiteralPath 'Variable:\global:ArsenikLastHistId')) { $global:ArsenikLastHistId = -1 }
     if (-not (Test-Path -LiteralPath 'Variable:\global:ArsenikIsAdmin')) { $global:ArsenikIsAdmin = $null }
 
@@ -987,7 +991,7 @@ function global:prompt {
     $statusChevron = if ($lastSuccess) {
         "$cGreen$cBold$sChevron$cReset"
     } else {
-        $exitHint = if ($null -ne $lastExit -and $lastExit -ne 0) { "[$lastExit] " } else { '[!] ' }
+        $exitHint = if (-not $isNewCmdletErr -and $null -ne $lastExit -and $lastExit -ne 0) { "[$lastExit] " } else { '[!] ' }
         "$cRed$cBold$exitHint$sChevron$cReset"
     }
 
