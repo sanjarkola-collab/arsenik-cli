@@ -1135,4 +1135,109 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W6_ALL_OK:True'
     }
+
+    It 'T2.42: Wave 7 (NaN bar/sparkline, wildcard ports filter, temizle junction skip, multi-catalog INF, wau EncodedCommand, cmd escaping)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+
+            # 1. NaN / Infinity safety in Format-ArsenikBar and Format-ArsenikSparkline
+            $barOk = $false; $spkOk = $false
+            try {
+                $b = Format-ArsenikBar -Percent ([double]::NaN) -Width 10
+                $bInf = Format-ArsenikBar -Percent ([double]::PositiveInfinity) -Width 10
+                $barOk = (-not [string]::IsNullOrEmpty($b) -and -not [string]::IsNullOrEmpty($bInf))
+                $s = Format-ArsenikSparkline -Values @([double]::NaN, [double]::NegativeInfinity, 1.0, 5.0, [double]::PositiveInfinity)
+                $spkOk = ($s.Length -eq 5)
+            } catch { $barOk = $false; $spkOk = $false }
+
+            # 2. ports -Filter escapes wildcard metacharacters like '[::1]'
+            $portsOk = $false
+            try {
+                function global:Get-NetTCPConnection { param($State, $ErrorAction) $null = $State, $ErrorAction; @([pscustomobject]@{ LocalAddress = '[::1]'; LocalPort = 54321; OwningProcess = 1234 }) }
+                function global:Get-Process { param($Id, $ErrorAction) $null = $Id, $ErrorAction; [pscustomobject]@{ Id = 1234; ProcessName = 'testproc'; Path = 'C:\test.exe' } }
+                $pJson = ports -Filter '[::1]' -Json | ConvertFrom-Json
+                $portsOk = ($pJson.Count -eq 1 -and $pJson.Listeners[0].Port -eq 54321)
+            } catch { $portsOk = $false }
+
+            # 3. temizle -DryRun skips directory containing child junction without deleting target
+            $juncOk = $true
+            $tmpBase = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_w7_t_' + [guid]::NewGuid().ToString('N'))
+            $juncParent = Join-Path $tmpBase 'parent'
+            $juncTarget = Join-Path $tmpBase 'target'
+            $juncLink = Join-Path $juncParent 'linkdir'
+            $oldTemp = $env:TEMP
+            try {
+                New-Item -ItemType Directory -Path $juncParent, $juncTarget -Force | Out-Null
+                Set-Content -LiteralPath (Join-Path $juncTarget 'keep.txt') -Value 'safe' -Encoding UTF8
+                $null = & cmd.exe /c "mklink /J `"$juncLink`" `"$juncTarget`"" 2>$null
+                if (Test-Path -LiteralPath $juncLink) {
+                    $oldTime = (Get-Date).AddDays(-30)
+                    (Get-Item -LiteralPath $juncParent).CreationTime = $oldTime
+                    (Get-Item -LiteralPath $juncParent).LastWriteTime = $oldTime
+                    $env:TEMP = $tmpBase
+                    $tz = temizle -DryRun -MinAgeHours 1 -Json | ConvertFrom-Json
+                    $juncOk = (Test-Path -LiteralPath (Join-Path $juncTarget 'keep.txt')) -and ($tz.ProtectedCount -ge 1)
+                }
+            } finally {
+                $env:TEMP = $oldTemp
+                if (Test-Path -LiteralPath $juncLink) { [System.IO.Directory]::Delete($juncLink, $false) }
+                if (Test-Path -LiteralPath $tmpBase) { Remove-Item -LiteralPath $tmpBase -Recurse -Force -ErrorAction Ignore }
+            }
+
+            # 4. driverguncelle -Install -DryRun runs non-admin and catches missing second CatalogFile
+            function global:Test-KaanProfileElevated { param([switch]$Quiet) $null = $Quiet; $false }
+            function global:Get-KaanUtilRoot { $null }
+            function global:Get-KaanProfileRoot { $null }
+            $tmpDrv = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_w7_drv_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpDrv -Force | Out-Null
+            $catA = Join-Path $tmpDrv 'a.cat'
+            Set-Content -LiteralPath $catA -Value 'cat' -Encoding ASCII
+            @"
+[Version]
+Signature="`$WINDOWS NT`$"
+CatalogFile.NTamd64=a.cat
+CatalogFile.NTx86=missing_b.cat
+"@ | Set-Content -LiteralPath (Join-Path $tmpDrv 'multi.inf') -Encoding ASCII
+            function global:Get-AuthenticodeSignature {
+                param($LiteralPath, $ErrorAction)
+                $null = $LiteralPath, $ErrorAction
+                [pscustomobject]@{ Status = 'Valid'; SignerCertificate = $null }
+            }
+            $drvOut = (driverguncelle -DriversPath $tmpDrv -Install -DryRun 6>&1 | Out-String)
+            Remove-Item -LiteralPath $tmpDrv -Recurse -Force -ErrorAction Ignore
+            $drvOk = ($drvOut -match 'Katalogla dogrulanamayan INF' -and $drvOut -notmatch 'Yonetici \(Administrator\) yetkisi gereklidir')
+
+            # 5. wau uses -EncodedCommand and cli-update validates npm package names + safely runs/blocks .cmd args
+            $wgTxt = [System.IO.File]::ReadAllText((Join-Path $env:ARSENIK_TEST_ROOT 'subsystems\system\winget.ps1'), [System.Text.Encoding]::UTF8)
+            $cliTxt = [System.IO.File]::ReadAllText((Join-Path $env:ARSENIK_TEST_ROOT 'subsystems\system\cli-update.ps1'), [System.Text.Encoding]::UTF8)
+            $cmdSafeOk = $false
+            $cmdTmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik (x86) ' + [guid]::NewGuid().ToString('N'))
+            try {
+                New-Item -ItemType Directory -Path $cmdTmpDir -Force | Out-Null
+                $echoCmd = Join-Path $cmdTmpDir 'echo_ok.cmd'
+                "@echo off`r`necho OK=%1" | Set-Content -LiteralPath $echoCmd -Encoding ASCII
+                $goodCmdRes = Invoke-ArsenikCliProcess -FilePath $echoCmd -ArgumentList @('hello') -TimeoutSeconds 10
+                $blockedInj = $false
+                try {
+                    $null = Invoke-ArsenikCliProcess -FilePath $echoCmd -ArgumentList @('foo&echo INJECTED') -TimeoutSeconds 10
+                } catch {
+                    $blockedInj = $true
+                }
+                $cmdSafeOk = ($goodCmdRes.ExitCode -eq 0 -and $goodCmdRes.Output -match 'OK=hello' -and $blockedInj)
+            } finally {
+                if (Test-Path -LiteralPath $cmdTmpDir) { Remove-Item -LiteralPath $cmdTmpDir -Recurse -Force -ErrorAction Ignore }
+            }
+            $cliSecOk = $cmdSafeOk -and ($wgTxt -match '-EncodedCommand \$encodedCmd') -and ($wgTxt -match 'SkipModules') -and ($cliTxt -match 'Format-ArsenikCmdExeArgument') -and ($cliTxt -match 'isSafeName')
+
+            Write-Output ("W7_ALL_OK:{0}|bar={1}|spk={2}|ports={3}|junc={4}|drv={5}|sec={6}" -f ($barOk -and $spkOk -and $portsOk -and $juncOk -and $drvOk -and $cliSecOk), $barOk, $spkOk, $portsOk, $juncOk, $drvOk, $cliSecOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W7_ALL_OK:True'
+    }
 }

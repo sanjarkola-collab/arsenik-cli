@@ -64,7 +64,7 @@ function global:ports {
         $sorted = @($sorted | Where-Object { $_.IsPublic })
     }
     if (-not [string]::IsNullOrWhiteSpace($Filter)) {
-        $f = $Filter.Trim().ToLowerInvariant()
+        $f = [System.Management.Automation.WildcardPattern]::Escape($Filter.Trim().ToLowerInvariant())
         $sorted = @($sorted | Where-Object {
             ("$($_.Port)" -like "*$f*") -or
             ($_.Process.ToLowerInvariant() -like "*$f*") -or
@@ -90,7 +90,9 @@ function global:ports {
     }
 
     Write-Host ("  {0,-5} {1,-7} {2,-20} {3,-8} {4,-22} {5}" -f 'PROTO', 'PORT', 'YEREL ADRES', 'PID', 'ISLEM', 'KAPSAM') -ForegroundColor Gray
-    Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 80)) -ForegroundColor DarkGray
+    $glyphsRef = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    $ruleChar = if ($glyphsRef -and $glyphsRef.H) { [string]$glyphsRef.H } else { '-' }
+    Write-Host ("  {0}" -f ($ruleChar * 80)) -ForegroundColor DarkGray
     foreach ($item in $sorted) {
         $color = if ($item.IsPublic) { [ConsoleColor]::Yellow } else { [ConsoleColor]::Green }
         $addrDisp = if ($item.Address.Length -gt 20) { $item.Address.Substring(0, 17) + '...' } else { $item.Address }

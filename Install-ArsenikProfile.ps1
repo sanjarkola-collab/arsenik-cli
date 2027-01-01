@@ -46,6 +46,7 @@ if ($Uninstall) {
     }
     if (-not $PSCmdlet.ShouldProcess($ps5Dir, 'Arsenik CLI kaldir')) { return }
 
+    $rmErrors = [System.Collections.Generic.List[string]]::new()
     foreach ($target in @(
         (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'),
         (Join-Path $ps5Dir 'profile.ps1'),
@@ -53,11 +54,17 @@ if ($Uninstall) {
         (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1'),
         (Join-Path $ps7Dir 'profile.ps1')
     )) {
-        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $target) {
+            try { Remove-Item -LiteralPath $target -Force -ErrorAction Stop }
+            catch { $rmErrors.Add("$target : $($_.Exception.Message)") }
+        }
     }
     foreach ($rmDir in @('subsystems', 'ps7', 'Tests', 'examples')) {
         $dirTarget = Join-Path $ps5Dir $rmDir
-        if (Test-Path -LiteralPath $dirTarget) { Remove-Item -LiteralPath $dirTarget -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $dirTarget) {
+            try { Remove-Item -LiteralPath $dirTarget -Recurse -Force -ErrorAction Stop }
+            catch { $rmErrors.Add("$dirTarget : $($_.Exception.Message)") }
+        }
     }
 
     $backupsRoot = Join-Path $ps5Dir 'backups'
@@ -72,7 +79,7 @@ if ($Uninstall) {
             }
             $bakSub = Join-Path $latestBak.FullName 'subsystems'
             if (Test-Path -LiteralPath $bakSub) {
-                Copy-Item -Path $bakSub -Destination $ps5Dir -Recurse -Force
+                Copy-Item -LiteralPath $bakSub -Destination $ps5Dir -Recurse -Force
             }
             $bakPs7 = Join-Path $latestBak.FullName 'ps7'
             if (Test-Path -LiteralPath $bakPs7) {
@@ -83,7 +90,11 @@ if ($Uninstall) {
             }
         }
     }
-    Write-Host '  [OK] Arsenik CLI kaldirildi (local\ eklentileri korundu).' -ForegroundColor Green
+    if ($rmErrors.Count -gt 0) {
+        Write-Warning ("Bazi dosya/dizinler silinemedi (kilitli olabilir): " + ($rmErrors -join '; '))
+    } else {
+        Write-Host '  [OK] Arsenik CLI kaldirildi (local\ eklentileri korundu).' -ForegroundColor Green
+    }
     return
 }
 
@@ -193,20 +204,32 @@ try {
 
         # Backup existing files AFTER ShouldProcess so declined -Confirm leaves no orphan backup
         if (-not $NoBackup -and -not $sameAsPs5) {
-            $hasExisting = (Test-Path -LiteralPath (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1')) -or
+            $existingPs5Prof = Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'
+            $hasExisting = (Test-Path -LiteralPath $existingPs5Prof) -or
                            (Test-Path -LiteralPath (Join-Path $ps5Dir 'profile.ps1')) -or
                            (Test-Path -LiteralPath (Join-Path $ps5Dir 'subsystems')) -or
-                           (Test-Path -LiteralPath (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1'))
+                           (Test-Path -LiteralPath (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1')) -or
+                           (Test-Path -LiteralPath (Join-Path $ps7Dir 'profile.ps1'))
             if ($hasExisting) {
-                $bakDir = Join-Path $ps5Dir ('backups\pre-install_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+                $isArsenikAlready = $false
+                if (Test-Path -LiteralPath $existingPs5Prof -PathType Leaf) {
+                    try {
+                        $headText = (Get-Content -LiteralPath $existingPs5Prof -TotalCount 10 -ErrorAction SilentlyContinue) -join "`n"
+                        if ($headText -match 'ARSENIK CLI') { $isArsenikAlready = $true }
+                    } catch { $null = $_ }
+                }
+                $bakPrefix = if ($isArsenikAlready) { 'upgrade_' } else { 'pre-install_' }
+                $bakDir = Join-Path $ps5Dir ('backups\' + $bakPrefix + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
                 $bakPs7 = Join-Path $bakDir 'ps7'
                 $null = New-Item -Path $bakDir, $bakPs7 -ItemType Directory -Force
-                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
+                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1', 'Install-ArsenikProfile.ps1')) {
                     $p = Join-Path $ps5Dir $f
                     if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $bakDir $f) -Force }
                 }
-                $exSub = Join-Path $ps5Dir 'subsystems'
-                if (Test-Path -LiteralPath $exSub) { Copy-Item -LiteralPath $exSub -Destination $bakDir -Recurse -Force }
+                foreach ($bd in @('subsystems', 'ps7', 'Tests', 'examples')) {
+                    $exD = Join-Path $ps5Dir $bd
+                    if (Test-Path -LiteralPath $exD -PathType Container) { Copy-Item -LiteralPath $exD -Destination $bakDir -Recurse -Force }
+                }
                 foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
                     $p7 = Join-Path $ps7Dir $f
                     if (Test-Path -LiteralPath $p7) { Copy-Item -LiteralPath $p7 -Destination (Join-Path $bakPs7 $f) -Force }
@@ -267,6 +290,7 @@ try {
             $astErrCount = 0
             foreach ($scriptPath in $installedScripts) {
                 if (-not (Test-Path -LiteralPath $scriptPath)) { continue }
+                Unblock-File -LiteralPath $scriptPath -ErrorAction SilentlyContinue
                 $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
                 if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
                     $txt = [System.IO.File]::ReadAllText($scriptPath, [System.Text.Encoding]::UTF8)
@@ -279,6 +303,14 @@ try {
                     Write-Warning ('AST hatasi ({0}): {1}' -f (Split-Path $scriptPath -Leaf), $errors[0].Message)
                 }
             }
+            foreach ($extraDir in @('ps7', 'Tests', 'examples')) {
+                $edPath = Join-Path $ps5Dir $extraDir
+                if (Test-Path -LiteralPath $edPath -PathType Container) {
+                    Get-ChildItem -LiteralPath $edPath -Filter '*.ps1' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+                        Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue
+                    }
+                }
+            }
             if ($astErrCount -gt 0) {
                 throw "Kurulum sonrasi AST dogrulamasinda $astErrCount hata bulundu."
             }
@@ -287,17 +319,21 @@ try {
             $installErr = $_.Exception.Message
             if ($bakDir -and (Test-Path -LiteralPath $bakDir -PathType Container)) {
                 Write-Warning "Kurulum basarisiz oldu ($installErr); yedekten geri donuluyor: $bakDir"
-                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
+                foreach ($f in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1', 'Install-ArsenikProfile.ps1')) {
                     $bf = Join-Path $bakDir $f
                     if (Test-Path -LiteralPath $bf -PathType Leaf) { Copy-Item -LiteralPath $bf -Destination (Join-Path $ps5Dir $f) -Force -ErrorAction SilentlyContinue }
-                    $bf7 = Join-Path (Join-Path $bakDir 'ps7') $f
-                    if (Test-Path -LiteralPath $bf7 -PathType Leaf) { Copy-Item -LiteralPath $bf7 -Destination (Join-Path $ps7Dir $f) -Force -ErrorAction SilentlyContinue }
                 }
-                $bSub = Join-Path $bakDir 'subsystems'
-                if (Test-Path -LiteralPath $bSub -PathType Container) {
-                    $dstSub = Join-Path $ps5Dir 'subsystems'
-                    if (Test-Path -LiteralPath $dstSub) { Remove-Item -LiteralPath $dstSub -Recurse -Force -ErrorAction SilentlyContinue }
-                    Copy-Item -LiteralPath $bSub -Destination $ps5Dir -Recurse -Force -ErrorAction SilentlyContinue
+                foreach ($f7 in @('profile.ps1', 'Microsoft.PowerShell_profile.ps1')) {
+                    $bf7 = Join-Path (Join-Path $bakDir 'ps7') $f7
+                    if (Test-Path -LiteralPath $bf7 -PathType Leaf) { Copy-Item -LiteralPath $bf7 -Destination (Join-Path $ps7Dir $f7) -Force -ErrorAction SilentlyContinue }
+                }
+                foreach ($bd in @('subsystems', 'ps7', 'Tests', 'examples')) {
+                    $bDir = Join-Path $bakDir $bd
+                    if (Test-Path -LiteralPath $bDir -PathType Container) {
+                        $dstB = Join-Path $ps5Dir $bd
+                        if (Test-Path -LiteralPath $dstB) { Remove-Item -LiteralPath $dstB -Recurse -Force -ErrorAction SilentlyContinue }
+                        Copy-Item -LiteralPath $bDir -Destination $ps5Dir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
                 }
             }
             throw

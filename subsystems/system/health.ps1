@@ -85,7 +85,7 @@ function global:driverguncelle {
     }
     if (-not $isSimulation -and $Install -and -not $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'driverguncelle')) { return }
 
-    if ($Install -and -not $isAdmin) {
+    if ($Install -and -not $isSimulation -and -not $isAdmin) {
         Write-Host "  [!] Surucu kurmak icin Yonetici (Administrator) yetkisi gereklidir." -ForegroundColor Yellow
         Write-Host "      Tavsiye: Yonetici olarak calistirmak icin terminale 'yukselt donanim-guncelle -Install' veya 'yukselt donanım-güncelle -Install' yazabilirsiniz." -ForegroundColor DarkGray
         return
@@ -108,6 +108,9 @@ function global:driverguncelle {
             } elseif ($validParams -contains $name) {
                 $forward[$name] = $PSBoundParameters[$name]
             }
+        }
+        if ($isSimulation -and -not $forward.ContainsKey('DryRun')) {
+            $forward['DryRun'] = $true
         }
         if ($ListOnly) { $forward.Remove('Install') }
         & $repairScript @forward
@@ -231,14 +234,18 @@ function global:driverguncelle {
                     $dKey = $inf.DirectoryName.TrimEnd('\').ToLowerInvariant()
                     $dirCats = if ($validCatsByDir.ContainsKey($dKey)) { @($validCatsByDir[$dKey]) } else { @() }
                     $infText = try { [System.IO.File]::ReadAllText($inf.FullName) } catch { '' }
-                    $catMatch = [regex]::Match($infText, '(?im)^\s*CatalogFile(?:\.NTamd64(?:\.[^\s=]+)?|\.NT)?\s*=\s*"?([^"\r\n;]+)"?')
+                    $catMatches = [regex]::Matches($infText, '(?im)^\s*CatalogFile(?:\.NTamd64(?:\.[^\s=]+)?|\.NTx86(?:\.[^\s=]+)?|\.NTarm64(?:\.[^\s=]+)?|\.NT)?\s*=\s*"?([^"\r\n;]+)"?')
                     $infCovered = $false
-                    if ($catMatch.Success) {
-                        $relCat = $catMatch.Groups[1].Value.Trim()
+                    if ($catMatches.Count -gt 0) {
                         $dirPrefix = [System.IO.Path]::GetFullPath($inf.DirectoryName).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-                        $catCandidate = if ([System.IO.Path]::IsPathRooted($relCat)) { [System.IO.Path]::GetFullPath($relCat) } else { [System.IO.Path]::GetFullPath((Join-Path $inf.DirectoryName $relCat)) }
-                        if ($catCandidate.StartsWith($dirPrefix, [StringComparison]::OrdinalIgnoreCase) -and ($dirCats -contains $catCandidate)) {
-                            $infCovered = $true
+                        $allCatsOk = $true
+                        foreach ($cm in $catMatches) {
+                            $relCat = $cm.Groups[1].Value.Trim()
+                            $catCandidate = if ([System.IO.Path]::IsPathRooted($relCat)) { [System.IO.Path]::GetFullPath($relCat) } else { [System.IO.Path]::GetFullPath((Join-Path $inf.DirectoryName $relCat)) }
+                            if (-not ($catCandidate.StartsWith($dirPrefix, [StringComparison]::OrdinalIgnoreCase) -and ($dirCats -contains $catCandidate))) {
+                                $allCatsOk = $false
+                                break
+                            }
                             if (Get-Command -Name 'Test-FileCatalog' -ErrorAction SilentlyContinue) {
                                 try {
                                     $catRes = Test-FileCatalog -CatalogFilePath $catCandidate -Path $inf.DirectoryName -Detailed -ErrorAction Stop
@@ -246,11 +253,18 @@ function global:driverguncelle {
                                         $hasMismatch = ($null -ne $catRes.PSObject.Properties['HashMismatch'] -and $catRes.HashMismatch -and @($catRes.HashMismatch).Count -gt 0)
                                         $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
                                         $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
-                                        $infCovered = (-not $hasMismatch -and $ck -and $pk -and [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase))
+                                        if ($hasMismatch -or -not $ck -or -not $pk -or -not [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
+                                            $allCatsOk = $false
+                                            break
+                                        }
                                     }
-                                } catch { $infCovered = $false }
+                                } catch {
+                                    $allCatsOk = $false
+                                    break
+                                }
                             }
                         }
+                        $infCovered = $allCatsOk
                     } elseif ($dirCats.Count -gt 0 -and (Get-Command -Name 'Test-FileCatalog' -ErrorAction SilentlyContinue)) {
                         foreach ($catCandidate in $dirCats) {
                             try {
@@ -279,7 +293,11 @@ function global:driverguncelle {
                     } else {
                         $pnputilExe = Join-Path $env:SystemRoot 'System32\pnputil.exe'
                         $infPattern = Join-Path $DriversPath '*.inf'
+                        $global:LASTEXITCODE = 0
                         & $pnputilExe /add-driver $infPattern /subdirs /install | Out-Host
+                        if ($LASTEXITCODE -notin @(0, 3010)) {
+                            Write-Host ("  [!] pnputil.exe hata kodu ile cikti: $LASTEXITCODE") -ForegroundColor Red
+                        }
                     }
                 } elseif ($Install -and $isSimulation) {
                     Write-Host "  [SIM] DryRun/WhatIf aktif: pnputil.exe /add-driver `"$(Join-Path $DriversPath '*.inf')`" /subdirs /install" -ForegroundColor DarkYellow
@@ -652,7 +670,8 @@ function global:otokapat {
     }
 
     $global:LASTEXITCODE = 0
-    shutdown.exe /s /t $toplamSaniye /c "Otokapat: Bilgisayariniz kapatilacaktir."
+    $shutdownExe = Join-Path $env:SystemRoot 'System32\shutdown.exe'
+    & $shutdownExe /s /t $toplamSaniye /c "Otokapat: Bilgisayariniz kapatilacaktir."
     $shutdownExit = $LASTEXITCODE
     $ok = ($shutdownExit -eq 0)
     if ($Json) {
@@ -800,21 +819,29 @@ function global:temizle {
             [long]$itemBytes = 0
             try {
                 if ($item.PSIsContainer) {
-                    $hasReparseChild = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 }).Count -gt 0
-                    if ($hasReparseChild) {
-                        $korunan++
-                        continue
-                    }
-                    $childFiles = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)
+                    $stack = [System.Collections.Generic.Stack[string]]::new()
+                    $stack.Push($item.FullName)
+                    $hasReparseChild = $false
                     $hasFreshChild = $false
-                    foreach ($cf in $childFiles) {
-                        if ($cf.LastWriteTime -gt $esik -or $cf.CreationTime -gt $esik) {
-                            $hasFreshChild = $true
-                            break
+                    while ($stack.Count -gt 0 -and -not $hasReparseChild -and -not $hasFreshChild) {
+                        $curDir = $stack.Pop()
+                        foreach ($child in @(Get-ChildItem -LiteralPath $curDir -Force -ErrorAction SilentlyContinue)) {
+                            if (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                                $hasReparseChild = $true
+                                break
+                            }
+                            if ($child.PSIsContainer) {
+                                $stack.Push($child.FullName)
+                            } else {
+                                if ($child.LastWriteTime -gt $esik -or $child.CreationTime -gt $esik) {
+                                    $hasFreshChild = $true
+                                    break
+                                }
+                                $itemBytes += [long]$child.Length
+                            }
                         }
-                        $itemBytes += [long]$cf.Length
                     }
-                    if ($hasFreshChild) {
+                    if ($hasReparseChild -or $hasFreshChild) {
                         $korunan++
                         continue
                     }
