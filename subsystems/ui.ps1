@@ -75,9 +75,11 @@ function global:Get-ArsenikColor {
     param(
         [string]$Name = 'Text'
     )
-    if ([string]::IsNullOrWhiteSpace($Name)) { return (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)['Text'] }
-    if ((Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue).ContainsKey($Name)) { return (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)[$Name] }
-    return (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)['Text']
+    $t = Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -eq $t) { return '' }
+    if (-not [string]::IsNullOrWhiteSpace($Name) -and $t.Contains($Name)) { return [string]$t[$Name] }
+    if ($t.Contains('Text')) { return [string]$t['Text'] }
+    return ''
 }
 
 function global:Format-ArsenikTruncate {

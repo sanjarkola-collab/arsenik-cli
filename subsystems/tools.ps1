@@ -112,7 +112,7 @@ function global:Test-ArsenikLocalPlugin {
 
     $plugins = @(Get-ArsenikLocalPlugin -LocalDir $LocalDir)
     $rxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-    $rxSecret = [regex]::new('(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,})', $rxOpts)
+    $rxSecret = [regex]::new('(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,})', $rxOpts)
     $rxUnsafeIex = [regex]::new('(?:\bInvoke-Expression\b|\biex\b)', $rxOpts)
 
     $results = [System.Collections.Generic.List[object]]::new()

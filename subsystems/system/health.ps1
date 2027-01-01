@@ -51,16 +51,23 @@ function global:driverguncelle {
         return
     }
 
+    $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and [bool]$PSBoundParameters['WhatIf']) -or [bool]$WhatIfPreference -or [bool]$DryRun
+
     # 1. Donanim Degisikliklerini Tara (-Scan)
     if ($Scan) {
+        if ($isSimulation) {
+            Write-Host "  [WhatIf / DryRun] pnputil /scan-devices simule edildi." -ForegroundColor DarkYellow
+            return
+        }
         if (-not $isAdmin) {
             Write-Host "  [!] Donanim taramasi (pnputil /scan-devices) icin Yonetici (Administrator) yetkisi gereklidir." -ForegroundColor Yellow
             Write-Host "      Tavsiye: Yonetici olarak calistirmak icin: 'yukselt donanim-guncelle -Scan'" -ForegroundColor DarkGray
             return
         }
         Write-Host "  -> Donanim degisiklikleri taranıyor (pnputil /scan-devices)..." -ForegroundColor Cyan
-        if (Get-Command 'pnputil.exe' -ErrorAction SilentlyContinue) {
-            & pnputil.exe /scan-devices | Out-Host
+        $pnputilExe = Join-Path $env:SystemRoot 'System32\pnputil.exe'
+        if (Test-Path -LiteralPath $pnputilExe -PathType Leaf) {
+            & $pnputilExe /scan-devices | Out-Host
         }
         Write-Host "  [OK] Donanim taramasi tamamlandi." -ForegroundColor Green
         return
@@ -72,12 +79,11 @@ function global:driverguncelle {
         return
     }
 
-    $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and [bool]$PSBoundParameters['WhatIf']) -or [bool]$WhatIfPreference -or [bool]$DryRun
     if ($isSimulation -and -not $Install -and -not $DriversPath) {
         Write-Host "  [WhatIf / DryRun] PnP donanim ve surucu kontrolu yapildi (degisiklik uygulanmadi)." -ForegroundColor DarkYellow
         return
     }
-    if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'driverguncelle') }
+    if (-not $isSimulation -and $Install -and -not $PSCmdlet.ShouldProcess('Donanim Suruculeri', 'driverguncelle')) { return }
 
     if ($Install -and -not $isAdmin) {
         Write-Host "  [!] Surucu kurmak icin Yonetici (Administrator) yetkisi gereklidir." -ForegroundColor Yellow
@@ -209,12 +215,21 @@ function global:driverguncelle {
                         Write-Host ("  [!] Imzasiz/Dogrulanamayan Katalog: {0} ({1})" -f $cat.Name, $(if ($sig) { $sig.Status } else { 'Imza Yok' })) -ForegroundColor Yellow
                     }
                 }
+                if ($catFiles.Count -eq 0) {
+                    Write-Host "  [!] Guvenlik engeli: klasorde hicbir .cat imza katalogu bulunamadi." -ForegroundColor Red
+                }
                 if ($Install -and -not $isSimulation) {
-                    pnputil.exe /add-driver "$DriversPath\*.inf" /subdirs /install | Out-Host
+                    if ($catFiles.Count -eq 0 -or $unsignedCount -gt 0) {
+                        Write-Host ("  [ENGEL] Imzasiz veya katalogsuz surucu paketi kurulmadi (cat={0}, unsigned={1})." -f $catFiles.Count, $unsignedCount) -ForegroundColor Red
+                    } else {
+                        $pnputilExe = Join-Path $env:SystemRoot 'System32\pnputil.exe'
+                        $infPattern = Join-Path $DriversPath '*.inf'
+                        & $pnputilExe /add-driver $infPattern /subdirs /install | Out-Host
+                    }
                 } elseif ($Install -and $isSimulation) {
-                    Write-Host "  [SIM] DryRun/WhatIf aktif: pnputil.exe /add-driver `"$DriversPath\*.inf`" /subdirs /install" -ForegroundColor DarkYellow
+                    Write-Host "  [SIM] DryRun/WhatIf aktif: pnputil.exe /add-driver `"$(Join-Path $DriversPath '*.inf')`" /subdirs /install" -ForegroundColor DarkYellow
                 } else {
-                    Write-Host "  [PLANI] pnputil.exe /add-driver `"$DriversPath\*.inf`" /subdirs /install" -ForegroundColor DarkGray
+                    Write-Host "  [PLANI] pnputil.exe /add-driver `"$(Join-Path $DriversPath '*.inf')`" /subdirs /install" -ForegroundColor DarkGray
                 }
             }
         }
@@ -428,7 +443,6 @@ function global:otokapat {
     )
 
     $isSimulation = $Test -or ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference
-    if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('Bilgisayar', 'otokapat') }
 
     $filteredArgs = @()
     if ($SureInput) {
@@ -494,15 +508,60 @@ function global:otokapat {
         $dakika = [int]$Matches[1]
     }
     else {
-        if (-not $Json) {
-            Write-Host "  [!] Sure formati anlasilamadi ($sureStr), varsayilan 30 dakika uygulaniyor." -ForegroundColor DarkYellow
+        if ($Json) {
+            return ([ordered]@{
+                Success    = $false
+                DryRun     = [bool]$isSimulation
+                Input      = $sureStr
+                Minutes    = $null
+                Seconds    = $null
+                ShutdownAt = $null
+                Triggered  = $false
+                Error      = "Sure formati anlasilamadi: $sureStr (Orn: 45, 45m, 2 saat, 01:30)"
+            } | ConvertTo-Json -Depth 3)
         }
-        $dakika = 30
+        Write-Host "  [!] Sure formati anlasilamadi: $sureStr (Orn: 45, 45m, 2 saat, 01:30)" -ForegroundColor Red
+        return $false
     }
 
-    if ($dakika -le 0) { $dakika = 30 }
-    $toplamSaniye = $dakika * 60
+    if ($dakika -le 0) {
+        if ($Json) {
+            return ([ordered]@{
+                Success    = $false
+                DryRun     = [bool]$isSimulation
+                Input      = $sureStr
+                Minutes    = $dakika
+                Seconds    = $null
+                ShutdownAt = $null
+                Triggered  = $false
+                Error      = "Kapatma suresi 0'dan buyuk olmalidir."
+            } | ConvertTo-Json -Depth 3)
+        }
+        Write-Host "  [!] Kapatma suresi 0'dan buyuk olmalidir." -ForegroundColor Red
+        return $false
+    }
+    $toplamSaniye = [int64]$dakika * 60
+    if ($toplamSaniye -gt 315360000) {
+        if ($Json) {
+            return ([ordered]@{
+                Success    = $false
+                DryRun     = [bool]$isSimulation
+                Input      = $sureStr
+                Minutes    = $dakika
+                Seconds    = $toplamSaniye
+                ShutdownAt = $null
+                Triggered  = $false
+                Error      = "Maksimum shutdown suresi asildi (315360000 saniye)."
+            } | ConvertTo-Json -Depth 3)
+        }
+        Write-Host "  [!] Maksimum shutdown suresi asildi (315360000 saniye)." -ForegroundColor Red
+        return $false
+    }
     $kapanisZamani = (Get-Date).AddMinutes($dakika)
+
+    if (-not $isSimulation -and -not $PSCmdlet.ShouldProcess("$dakika dakika ($toplamSaniye sn)", 'Bilgisayari kapat (shutdown.exe)')) {
+        return $false
+    }
 
     if ($isSimulation) {
         if ($Json) {
@@ -660,6 +719,7 @@ function global:temizle {
     foreach ($kok in @($env:TEMP, "$env:SystemRoot\Temp", (Join-Path $env:LOCALAPPDATA 'CrashDumps'))) {
         if (-not $kok -or -not (Test-Path -LiteralPath $kok)) { continue }
         foreach ($item in @(Get-ChildItem -LiteralPath $kok -Force -ErrorAction SilentlyContinue)) {
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { $korunan++; continue }
             # En YENI damga: dizinlerde LastWriteTime yanilticidir.
             $damga = if ($item.CreationTime -gt $item.LastWriteTime) { $item.CreationTime } else { $item.LastWriteTime }
             if ($damga -gt $esik) { $korunan++; continue }
@@ -667,6 +727,11 @@ function global:temizle {
             [long]$itemBytes = 0
             try {
                 if ($item.PSIsContainer) {
+                    $hasReparseChild = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 }).Count -gt 0
+                    if ($hasReparseChild) {
+                        $korunan++
+                        continue
+                    }
                     $childFiles = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)
                     $hasFreshChild = $false
                     foreach ($cf in $childFiles) {
@@ -1041,29 +1106,21 @@ function global:yukselt {
     .EXAMPLE
         yukselt token-koru -DryRun
     #>
-    # [Parameter] ozniteligi fonksiyonu zaten gelismis yapar; [CmdletBinding()] bunu yalniz acikca yazar
-    [CmdletBinding()]
     param(
-        # Tab: bu profilin tanimladigi komutlar (yukselt yalniz bunlari calistirir)
-        [Parameter(Mandatory = $true, Position = 0)]
-        [ArgumentCompleter({
-            param($commandName, $parameterName, $wordToComplete)
-            $null = $commandName, $parameterName
-            $profileFile = (Get-Command -Name yukselt -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock.File
-            Get-Command -Name "$wordToComplete*" -CommandType Function -ErrorAction Ignore |
-                Where-Object { $_.ScriptBlock.File -eq $profileFile -and $_.Name -cmatch '^[A-Za-z][A-Za-z0-9_-]*$' } |
-                ForEach-Object { $_.Name } | Sort-Object -Unique
-        })]
-        [string]$Komut,
-
-        [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
-        [string[]]$Argumanlar
+        [string]$Komut
     )
 
-    if ($Komut -cnotmatch '^[A-Za-z][A-Za-z0-9_-]*$' -or -not (Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue)) {
+    $Argumanlar = @($args)
+    if ([string]::IsNullOrWhiteSpace($Komut)) {
+        Write-Host "  [!] Kullanim: yukselt <komut> [argumanlar...]" -ForegroundColor Yellow
+        return
+    }
+    $normKomut = $Komut.Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').Replace('ç', 'c').Replace('ş', 's').Replace('ğ', 'g').Replace('ö', 'o').Replace('ü', 'u')
+    if ($normKomut -cnotmatch '^[A-Za-z][A-Za-z0-9_-]*$' -or (-not (Get-Command -Name $normKomut -CommandType Function -ErrorAction SilentlyContinue) -and -not (Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue))) {
         Write-Host "  [!] '$Komut' bu profilde tanimli bir komut degil." -ForegroundColor Yellow
         return
     }
+    $Komut = if (Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue) { $Komut } else { $normKomut }
 
     $literal = { param([string]$Value) "'" + $Value.Replace("'", "''") + "'" }
     $parts = New-Object 'System.Collections.Generic.List[string]'
@@ -1081,7 +1138,10 @@ function global:yukselt {
         if ($argument -cmatch '^-[A-Za-z][A-Za-z0-9]*:?$') { $parts.Add($argument) } else { $parts.Add((& $literal $argument)) }
     }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($parts -join ' ')))
-    $shell = (Get-Process -Id $PID).Path
+    $shell = try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }
+    if ([string]::IsNullOrWhiteSpace($shell) -or [System.IO.Path]::GetFileName($shell) -notin @('pwsh.exe', 'powershell.exe')) {
+        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    }
 
     try {
         Start-Process -FilePath $shell -Verb RunAs -ArgumentList @('-NoExit', '-EncodedCommand', $encoded) -ErrorAction Stop | Out-Null
@@ -1180,11 +1240,13 @@ function global:sistem-saglik {
 
     $trimText = 'Bilinmiyor'
     try {
-        $fs = (fsutil behavior query DisableDeleteNotify 2>$null | Select-Object -First 1)
+        $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
+        $fs = (& $fsutilExe behavior query DisableDeleteNotify 2>$null | Select-Object -First 1)
         if ($fs) { $trimText = $fs.Trim() }
     } catch { $null = $_ }
 
-    $sysDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
+    $sysDriveLetter = if ($env:SystemDrive) { $env:SystemDrive.TrimEnd(':', '\') } else { 'C' }
+    $sysDrive = Get-PSDrive -Name $sysDriveLetter -ErrorAction SilentlyContinue
     $freeGb = if ($sysDrive) { [math]::Round($sysDrive.Free / 1GB, 1) } else { 0.0 }
     $tempMb = 0.0
     try {
@@ -1195,10 +1257,13 @@ function global:sistem-saglik {
     $deepChecks = $null
     if ($Deep) {
         $PSNativeCommandUseErrorActionPreference = $false
-        $dismRaw = (dism /online /cleanup-image /checkhealth 2>&1 | Out-String)
+        $dismExe = Join-Path $env:SystemRoot 'System32\dism.exe'
+        $winmgmtExe = Join-Path $env:SystemRoot 'System32\wbem\WinMgmt.exe'
+        $dismRaw = (& $dismExe /online /cleanup-image /checkhealth 2>&1 | Out-String)
         $dismExit = $LASTEXITCODE
-        $dismMatch = ($dismRaw -split "\r?\n" | Where-Object { $_ -match 'corruption|bozulma|successfully|basariyla|no component store' } | Select-Object -First 1)
-        $dismText = if ($dismExit -eq 740 -or $dismRaw -match '740|elevated|yonetici|yönetici') {
+        $dismRxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        $dismMatch = ($dismRaw -split "\r?\n" | Where-Object { [regex]::IsMatch($_, 'corruption|bozulma|successfully|basariyla|no component store', $dismRxOpts) } | Select-Object -First 1)
+        $dismText = if ($dismExit -eq 740 -or [regex]::IsMatch($dismRaw, '740|elevated|yonetici|yönetici', $dismRxOpts)) {
             'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
         } elseif ($dismMatch) {
             $dismMatch.Trim()
@@ -1208,10 +1273,10 @@ function global:sistem-saglik {
             "Hata (kod: $dismExit)"
         }
 
-        $wmiRaw = (winmgmt /verifyrepository 2>&1 | Out-String)
+        $wmiRaw = (& $winmgmtExe /verifyrepository 2>&1 | Out-String)
         $wmiExit = $LASTEXITCODE
         $wmiLine = ($wmiRaw -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
-        $wmiText = if ($wmiExit -eq 5 -or $wmiRaw -match 'access is denied|erisim engellendi|erişim engellendi') {
+        $wmiText = if ($wmiExit -eq 5 -or [regex]::IsMatch($wmiRaw, 'access is denied|erisim engellendi|erişim engellendi', $dismRxOpts)) {
             'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
         } elseif ($wmiLine) {
             $wmiLine.Trim()

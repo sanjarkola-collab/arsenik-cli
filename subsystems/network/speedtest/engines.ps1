@@ -631,7 +631,31 @@ function global:Invoke-ArsenikOoklaEngine {
         try {
             Write-Host "  * Ookla Speedtest CLI baglantisi sinaniyor..." -ForegroundColor Gray
             $global:LASTEXITCODE = 0
-            $rawOutput = & $speedtestExe --accept-license --accept-gdpr -f json -p no 2>&1
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $speedtestExe
+            $psi.Arguments = '--accept-license --accept-gdpr -f json -p no'
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $rawOutput = @()
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            if ($proc) {
+                try {
+                    $outTask = $proc.StandardOutput.ReadToEndAsync()
+                    $errTask = $proc.StandardError.ReadToEndAsync()
+                    if (-not $proc.WaitForExit(90000)) {
+                        try { $proc.Kill() } catch { $null = $_ }
+                        Write-Host "  [!] Ookla Speedtest CLI zaman asimina ugradi (90 sn)." -ForegroundColor Yellow
+                    } else {
+                        $outText = $outTask.GetAwaiter().GetResult()
+                        $null = $errTask.GetAwaiter().GetResult()
+                        $rawOutput = @($outText -split "`r?`n")
+                    }
+                } finally {
+                    $proc.Dispose()
+                }
+            }
             $parsed = $null
             foreach ($line in @($rawOutput)) {
                 $lineStr = "$line".Trim()
@@ -1061,7 +1085,26 @@ function global:Invoke-ArsenikPingZeroEngine {
         $latencyTargets.Add([pscustomobject]@{ Name = $t.Name; Address = $t.Address; Local = $false; Category = $t.Category })
     }
 
-    $latency = @(Measure-KaanProfileLatency -Target $latencyTargets.ToArray() -Count $Count -TimeoutMs 1000 -IntervalMs 100)
+    $latency = @(Measure-KaanProfileLatency -Target $latencyTargets.ToArray() -Count $Count -TimeoutMs 1000 -IntervalMs 100 | Where-Object { $null -ne $_ })
+    if ($latency.Count -eq 0) {
+        if (-not $Quiet) {
+            Write-Host '  [!] Hicbir hedefe ulasilamadi (ag cevrimdisi veya ICMP/TCP engelli).' -ForegroundColor Yellow
+        }
+        return [pscustomobject]@{
+            Status          = 'Failed'
+            Engine          = 'PingZero Parallel Latency Engine'
+            BestPingMs      = 9999.0
+            BestAvgMs       = 0.0
+            BestP95Ms       = $null
+            BestHub         = ''
+            AvgPingMs       = 0.0
+            JitterMs        = 0.0
+            GatewayAvgMs    = $null
+            GatewayJitterMs = $null
+            GamingGrade     = 'Yuksek (Takilma Riski)'
+            Targets         = @()
+        }
+    }
 
     # TCP 443 Fallback for ICMP-blocked game hubs
     $localAddrs = @($latencyTargets | Where-Object { $_.Local } | ForEach-Object { $_.Address })

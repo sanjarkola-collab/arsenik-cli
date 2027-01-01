@@ -54,6 +54,15 @@ if ($Engine -eq 'Both') {
     Write-Host "`n==========================================================================" -ForegroundColor Cyan
     Write-Host (' [DUAL-ENGINE SUMMARY] PS 5.1 Exit: {0} | PS 7 Exit: {1} | Total Failed: {2}' -f $p51Exit, $p7Exit, $totalFails) -ForegroundColor $(if ($totalFails -eq 0) { 'Green' } else { 'Red' })
     Write-Host "==========================================================================" -ForegroundColor Cyan
+    if ($PassThru) {
+        return [PSCustomObject]@{
+            Engine    = 'Both'
+            PS51Exit  = $p51Exit
+            PS7Exit   = $p7Exit
+            Failed    = $totalFails
+            Succeeded = ($totalFails -eq 0)
+        }
+    }
     exit $(if ($totalFails -gt 255) { 255 } else { $totalFails })
 } elseif ($Engine -eq 'PowerShell' -and $PSVersionTable.PSVersion.Major -gt 5) {
     & powershell.exe @childArgs
