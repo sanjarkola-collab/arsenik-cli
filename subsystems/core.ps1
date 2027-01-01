@@ -303,8 +303,13 @@ function global:Import-KaanProfileFunction {
 
     # -- MODE 2: Function Resolution by Name (-Name <string>)
     # 1. Fast-Path: Function already active in session (skip unloaded lazy stubs!)
-    $existingCmd = Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue
-    if ($existingCmd -and (-not $existingCmd.Definition.Contains('Invoke-ArsenikLazy'))) {
+    $existingCmd = Get-Command -Name $Name -CommandType Function -ErrorAction Ignore
+    $isLazyStub = ($null -ne $existingCmd -and $null -ne $existingCmd.ScriptBlock -and $null -ne $existingCmd.ScriptBlock.Ast.Find({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and
+        [string]::Equals($n.GetCommandName(), 'Invoke-ArsenikLazy', [StringComparison]::OrdinalIgnoreCase)
+    }, $true))
+    if ($existingCmd -and -not $isLazyStub) {
         return $true
     }
 
@@ -426,7 +431,7 @@ function global:Import-KaanProfileFunction {
         Write-Host "  [HATA] $Name yuklenemedi: $($_.Exception.Message)" -ForegroundColor Red
         return $false
     }
-    return [bool](Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue)
+    return [bool](Get-Command -Name $Name -CommandType Function -ErrorAction Ignore)
 }
 
 # -- 5. Size Formatting Utility

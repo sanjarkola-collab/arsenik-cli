@@ -399,6 +399,20 @@ $global:ArsenikLoadedSubsystems = @{}
 $global:ArsenikCommonValueParams = @('ErrorAction','WarningAction','InformationAction','ProgressAction','ErrorVariable','WarningVariable','InformationVariable','OutVariable','OutBuffer','PipelineVariable')
 $global:ArsenikCommonSwitchParams = @('Verbose','Debug','WhatIf','Confirm')
 
+function global:Test-ArsenikLazyStub {
+    param([object]$CommandInfo)
+    if ($null -eq $CommandInfo -or
+        $CommandInfo.CommandType -ne [System.Management.Automation.CommandTypes]::Function -or
+        $null -eq $CommandInfo.ScriptBlock) {
+        return $false
+    }
+    return ($null -ne $CommandInfo.ScriptBlock.Ast.Find({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and
+        [string]::Equals($n.GetCommandName(), 'Invoke-ArsenikLazy', [StringComparison]::OrdinalIgnoreCase)
+    }, $true))
+}
+
 function global:Invoke-ArsenikLazy {
     param(
         [string]$Module,
@@ -426,7 +440,7 @@ function global:Invoke-ArsenikLazy {
                 if ($global:ArsenikStubs -and $global:ArsenikStubs.ContainsKey($Module)) {
                     foreach ($stubName in $global:ArsenikStubs[$Module]) {
                         $targetCmd = Get-Command -Name $stubName -ErrorAction SilentlyContinue
-                        if ($targetCmd -and $targetCmd.CommandType -eq [System.Management.Automation.CommandTypes]::Function -and -not $targetCmd.Definition.Contains('Invoke-ArsenikLazy')) {
+                        if ($targetCmd -and $targetCmd.CommandType -eq [System.Management.Automation.CommandTypes]::Function -and -not (Test-ArsenikLazyStub $targetCmd)) {
                             Set-Item -Path ("Function:\global:" + $stubName) -Value $targetCmd.ScriptBlock -Force -ErrorAction SilentlyContinue -WhatIf:$false
                         } elseif ($targetCmd -and $targetCmd.CommandType -eq [System.Management.Automation.CommandTypes]::Alias) {
                             Remove-Item -Path ("Function:\global:" + $stubName) -Force -ErrorAction SilentlyContinue -WhatIf:$false
@@ -448,12 +462,12 @@ function global:Invoke-ArsenikLazy {
     $cmdInfo = Get-Command -Name $Command -ErrorAction SilentlyContinue
 
     # Turkish normalization check
-    if (-not $cmdInfo -or ($cmdInfo.CommandType -eq [System.Management.Automation.CommandTypes]::Function -and $cmdInfo.Definition.Contains('Invoke-ArsenikLazy'))) {
+    if (-not $cmdInfo -or (Test-ArsenikLazyStub $cmdInfo)) {
         $norm = $Command.Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').ToLowerInvariant()
         $norm = $norm.Replace('ç', 'c').Replace('ş', 's').Replace('ğ', 'g').Replace('ö', 'o').Replace('ü', 'u')
         if ($norm -ne $Command.ToLowerInvariant()) {
             $normCmd = Get-Command -Name $norm -ErrorAction SilentlyContinue
-            if ($normCmd -and ($normCmd.CommandType -ne [System.Management.Automation.CommandTypes]::Function -or -not $normCmd.Definition.Contains('Invoke-ArsenikLazy'))) {
+            if ($normCmd -and -not (Test-ArsenikLazyStub $normCmd)) {
                 $cmdInfo = $normCmd
                 $aliasSb = {
                     if ($MyInvocation.ExpectingInput) { $input | & $normCmd @args }
@@ -470,8 +484,7 @@ function global:Invoke-ArsenikLazy {
         return
     }
 
-    if ($cmdInfo.CommandType -eq [System.Management.Automation.CommandTypes]::Function -and
-        $cmdInfo.Definition.Contains('Invoke-ArsenikLazy')) {
+    if (Test-ArsenikLazyStub $cmdInfo) {
         Write-ArsenikTrace 'LazyLoader' ("Recursion prevented: Subsystem '$Module' failed to define command '$Command'.")
         try {
             Remove-Item -Path ("Function:\" + $Command) -Force -ErrorAction SilentlyContinue
