@@ -1082,8 +1082,14 @@ function global:speedtest {
         $psi.Arguments = if ($Json) {
             $baseArgs = @('--accept-license', '--accept-gdpr', '-f', 'json')
             if ($CliArgs -and $CliArgs.Count -gt 0) {
-                $filteredCli = @($CliArgs | Where-Object { $_ -notin @('-f', '--format') })
-                $baseArgs += $filteredCli
+                $filteredCli = New-Object System.Collections.Generic.List[string]
+                for ($ci = 0; $ci -lt $CliArgs.Count; $ci++) {
+                    $tok = [string]$CliArgs[$ci]
+                    if ($tok -in @('-f', '--format')) { $ci++; continue }
+                    if ($tok -match '^(?:-f=|--format=)') { continue }
+                    $filteredCli.Add($tok)
+                }
+                $baseArgs += $filteredCli.ToArray()
             }
             (@($baseArgs | ForEach-Object { if (Get-Command -Name 'Format-ArsenikCliArgument' -CommandType Function -ErrorAction SilentlyContinue) { Format-ArsenikCliArgument -Value ([string]$_) } else { [string]$_ } }) -join ' ')
         } elseif ($CliArgs -and $CliArgs.Count -gt 0) {

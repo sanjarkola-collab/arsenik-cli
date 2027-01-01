@@ -471,10 +471,11 @@ function global:guncelle {
                 Diagnostic = 'Basarili'
             })
         } else {
-            if ($Kapat -and -not $isSimulation -and -not $ListOnly) {
+            if ($Kapat -and -not $isSimulation -and -not $ListOnly -and $PSCmdlet.ShouldProcess($env:COMPUTERNAME, '60 saniye icinde bilgisayari kapat')) {
                 Write-Host "`n  [GUNCELLE-KAPAT] Tum programlar zaten guncel. Sistem 60 saniye icinde kapatiliyor..." -ForegroundColor Green
                 Write-Host "  (Kapatmayi iptal etmek icin: 'iptalkapat')`n" -ForegroundColor DarkGray
-                shutdown.exe /s /t 60 /c "Guncelleme tamamlandi. Sistem guvenli sekilde kapatiliyor."
+                $shutdownExe = Join-Path $env:SystemRoot 'System32\shutdown.exe'
+                & $shutdownExe /s /t 60 /c "Guncelleme tamamlandi. Sistem guvenli sekilde kapatiliyor."
             }
             if ($PassThru) { return (& $newSummary -Ok $true) }
             return
@@ -699,11 +700,12 @@ function global:guncelle {
             Write-Host "  -> Microsoft Defender antivirus imzalari denetleniyor..." -ForegroundColor Yellow
             if (-not $isSimulation) {
                 try {
-                    Update-MpSignature -ErrorAction SilentlyContinue
+                    Update-MpSignature -ErrorAction Stop
                     Write-Host ("     {0} Defender imzalari guncellendi." -f (Format-ArsenikBadge -Text 'OK' -Level 'OK'))
                     $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Defender Antivirus'; Status = 'Basarili'; Action = 'Update-MpSignature'; Diagnostic = 'Basarili' })
                 } catch {
-                    $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Defender Antivirus'; Status = 'Atlandi'; Action = 'Update-MpSignature'; Diagnostic = $_.Exception.Message })
+                    Write-Host ("     {0} Defender imzalari guncellenemedi: {1}" -f (Format-ArsenikBadge -Text 'HATA' -Level 'Fail'), $_.Exception.Message)
+                    $executiveReport.Add([PSCustomObject]@{ Tier = '[Tier 4: System]'; Component = 'Defender Antivirus'; Status = 'Basarisiz'; Action = 'Update-MpSignature'; Diagnostic = $_.Exception.Message })
                 }
             } else {
                 Write-Host ("     {0} Defender imza guncellemesi simule edildi." -f (Format-ArsenikBadge -Text 'SIM' -Level 'Sim'))

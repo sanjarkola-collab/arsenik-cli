@@ -920,4 +920,89 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $bridgeResult.ExitCode -Expected 0 -Message $bridgeResult.StdErr
         Assert-Match -Actual $bridgeResult.StdOut -Pattern 'BRIDGE_OK:True'
     }
+
+    It 'T2.39: Wave 4 regressions (secretRx, lazy --, otokapat anchors, grep wildcard, env-bul, git-ozet, dosya-hash hidden, alias lookup)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            # 1. Case-insensitive secretRx catches mixed-case flags and headers
+            $profText = [IO.File]::ReadAllText("$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1")
+            $rxMatch = [regex]::Match($profText, "\`$secretRx = '([^']+)'")
+            $sRx = $rxMatch.Groups[1].Value
+            $rxOpts = [Text.RegularExpressions.RegexOptions]::CultureInvariant
+            $rxOk = (
+                [regex]::IsMatch('mytool -Password secretpw', $sRx, $rxOpts) -and
+                [regex]::IsMatch('mytool --Token abc123', $sRx, $rxOpts) -and
+                [regex]::IsMatch('curl -H "authorization: bearer tok"', $sRx, $rxOpts) -and
+                [regex]::IsMatch('api-key=mysecret', $sRx, $rxOpts)
+            )
+
+            # 2. Invoke-ArsenikLazy respects '--' end-of-options
+            $script:gotArgs = @()
+            function global:Write-W4Echo { $script:gotArgs = @($args) }
+            Invoke-ArsenikLazy -Module 'core' -Command 'Write-W4Echo' -Arguments @('--', '-i', 'file.txt')
+            $dashDashOk = ($script:gotArgs.Count -eq 3 -and $script:gotArgs[0] -eq '--' -and $script:gotArgs[1] -eq '-i')
+
+            # 3. otokapat rejects substring garbage and malformed decimal hours cleanly
+            $ok1 = (otokapat '1h 20 invalid' -DryRun -Json | ConvertFrom-Json)
+            $ok2 = (otokapat '1.2.3 saat' -DryRun -Json | ConvertFrom-Json)
+            $otoOk = ($ok1.Success -eq $false -and $ok2.Success -eq $false)
+
+            # 4. grep -Recurse expands wildcards (*.txt)
+            $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('w4_grep_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $tmpDir 'a.txt'), 'wave4_needle')
+            $grepHits = @(grep -Recurse 'wave4_needle' (Join-Path $tmpDir '*.txt'))
+            $grepOk = ($grepHits.Count -eq 1)
+
+            # 5. env-bul redacts xoxb-/glpat- values and resolves relative PATH against $PWD
+            $env:W4_SLACK_VAR = 'xoxb-1234567890-abcdefghij'
+            $env:W4_GITLAB_VAR = 'glpat-1234567890abcdefghij'
+            $origPath = $env:PATH
+            $origLoc = Get-Location
+            try {
+                Set-Location -LiteralPath (Split-Path -Parent $tmpDir)
+                $leaf = Split-Path -Leaf $tmpDir
+                $env:PATH = ".\$leaf;$origPath"
+                $ebSlack = (env-bul 'W4_SLACK_VAR' -Json | ConvertFrom-Json)
+                $ebGitlab = (env-bul 'W4_GITLAB_VAR' -Json | ConvertFrom-Json)
+                $ebPath = (env-bul $leaf -PathOnly -Json | ConvertFrom-Json)
+                $envOk = (
+                    $ebSlack.Variables[0].Redacted -eq $true -and
+                    $ebGitlab.Variables[0].Redacted -eq $true -and
+                    @($ebPath.PathEntries | Where-Object { $_.Exists -eq $true }).Count -ge 1
+                )
+            } finally {
+                $env:PATH = $origPath
+                Set-Location -LiteralPath $origLoc.Path
+                Remove-Item Env:W4_SLACK_VAR -ErrorAction Ignore
+                Remove-Item Env:W4_GITLAB_VAR -ErrorAction Ignore
+            }
+
+            # 6. git-ozet outside a repo preserves caller $LASTEXITCODE
+            $global:LASTEXITCODE = 42
+            $null = git-ozet -Path $tmpDir -Json
+            $gitExitOk = ($global:LASTEXITCODE -eq 42)
+
+            # 7. dosya-hash handles Hidden files
+            $hidFile = Join-Path $tmpDir 'hidden.bin'
+            [IO.File]::WriteAllText($hidFile, 'hid')
+            (Get-Item -LiteralPath $hidFile -Force).Attributes = [IO.FileAttributes]::Hidden
+            $dhHid = (dosya-hash -Path $hidFile -Json | ConvertFrom-Json)
+            $hidOk = ($dhHid.Exists -eq $true -and $dhHid.Hash.Length -eq 64)
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+
+            # 8. CommandNotFoundAction resolves aliases (-portlar)
+            $cmdLookup = [System.Management.Automation.CommandTypes]::Function -bor [System.Management.Automation.CommandTypes]::Alias
+            $aliasOk = ($null -ne $ExecutionContext.SessionState.InvokeCommand.GetCommand('portlar', $cmdLookup))
+
+            Write-Output ("W4_ALL_OK:{0}|rx={1}|dd={2}|oto={3}|grep={4}|env={5}|git={6}|hid={7}|alias={8}" -f ($rxOk -and $dashDashOk -and $otoOk -and $grepOk -and $envOk -and $gitExitOk -and $hidOk -and $aliasOk), $rxOk, $dashDashOk, $otoOk, $grepOk, $envOk, $gitExitOk, $hidOk, $aliasOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W4_ALL_OK:True'
+    }
 }
