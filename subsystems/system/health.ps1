@@ -251,8 +251,19 @@ function global:driverguncelle {
                                 } catch { $infCovered = $false }
                             }
                         }
-                    } elseif ($dirCats.Count -gt 0) {
-                        $infCovered = $true
+                    } elseif ($dirCats.Count -gt 0 -and (Get-Command -Name 'Test-FileCatalog' -ErrorAction SilentlyContinue)) {
+                        foreach ($catCandidate in $dirCats) {
+                            try {
+                                $catRes = Test-FileCatalog -CatalogFilePath $catCandidate -Path $inf.DirectoryName -Detailed -ErrorAction Stop
+                                $hasMismatch = ($null -ne $catRes.PSObject.Properties['HashMismatch'] -and $catRes.HashMismatch -and @($catRes.HashMismatch).Count -gt 0)
+                                $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                if (-not $hasMismatch -and $ck -and $pk -and [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
+                                    $infCovered = $true
+                                    break
+                                }
+                            } catch { $null = $_ }
+                        }
                     }
                     if (-not $infCovered) {
                         $uncoveredInfCount++

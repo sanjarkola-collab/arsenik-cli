@@ -1,6 +1,6 @@
 ﻿# ==============================================================================
-#  ARSENIK CLI - USER ENVIRONMENT VARIABLE SYNCHRONIZER (PS 7+)
-#  Location: Documents\PowerShell\profile.ps1
+#  ARSENIK CLI - USER ENVIRONMENT VARIABLE SYNCHRONIZER (PS 7+ / WinPS 5.1)
+#  Location: Documents\PowerShell\profile.ps1 & Documents\WindowsPowerShell\profile.ps1
 #  Refreshes user environment variables from HKCU to prevent stale parent values
 # ==============================================================================
 

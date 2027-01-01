@@ -1073,4 +1073,66 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W5_ALL_OK:True'
     }
+
+    It 'T2.41: Wave 6 deep hardening (INF without CatalogFile requires Test-FileCatalog hash match, 127.0.0.53 loopback proxy, prompt stale LASTEXITCODE, wau -Offline)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            # 1. driverguncelle rejects INF without CatalogFile= when unrelated .cat exists
+            $tmpDrv = Join-Path ([IO.Path]::GetTempPath()) ('w6_drv_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpDrv -Force | Out-Null
+            $infPath = Join-Path $tmpDrv 'rogue.inf'
+            $catPath = Join-Path $tmpDrv 'other.cat'
+            [IO.File]::WriteAllText($infPath, "[Version]`r`nSignature=`"`$Windows NT`$`"`r`n")
+            [IO.File]::WriteAllText($catPath, 'dummy')
+            function global:Get-KaanUtilRoot { $null }
+            function global:Get-PnpDevice { param($ErrorAction) $null = $ErrorAction; @() }
+            function global:Get-AuthenticodeSignature { param($LiteralPath, $ErrorAction) $null = $LiteralPath, $ErrorAction; [pscustomobject]@{ Status = 'Valid' } }
+            function global:Test-FileCatalog {
+                param($CatalogFilePath, $Path, [switch]$Detailed, $ErrorAction)
+                $null = $CatalogFilePath, $Path, $Detailed, $ErrorAction
+                [pscustomobject]@{ Status = 'ValidationFailed'; HashMismatch = @(); CatalogItems = @{ 'other.inf' = 'AAA' }; PathItems = @{ 'rogue.inf' = 'BBB' } }
+            }
+            function global:Test-KaanProfileElevated { param([switch]$Quiet) $null = $Quiet; $true }
+            $drvOut = (driverguncelle -DriversPath $tmpDrv -Install 6>&1 | Out-String)
+            Remove-Item -LiteralPath $tmpDrv -Recurse -Force -ErrorAction Ignore
+            $infBlockedOk = ($drvOut -match 'Katalogla dogrulanamayan INF' -and $drvOut -match 'uncoveredInf=1')
+
+            # 2. Get-ArsenikNetworkContext detects loopback DNS proxy on 127.0.0.53 (zero real HTTP/CIM)
+            function global:New-ArsenikHttpClient { param($TimeoutSec, [switch]$PreferHttp2) $null = $TimeoutSec, $PreferHttp2; $null }
+            function global:Get-NetAdapter { @([pscustomobject]@{ Name = 'Ethernet'; InterfaceDescription = 'Intel NIC'; Status = 'Up'; ifIndex = 7; Virtual = $false; MediaType = '802.3'; LinkSpeed = '1 Gbps' }) }
+            function global:Get-DnsClientServerAddress { @([pscustomobject]@{ InterfaceAlias = 'Ethernet'; ServerAddresses = @('127.0.0.53') }) }
+            function global:Get-DnsClientDohServerAddress { @() }
+            function global:Get-NetUDPEndpoint { param($LocalPort, $ErrorAction) $null = $LocalPort, $ErrorAction; @([pscustomobject]@{ LocalAddress = '127.0.0.53'; OwningProcess = 1234 }) }
+            function global:Get-NetTCPConnection { param($LocalPort, $State, $ErrorAction) $null = $LocalPort, $State, $ErrorAction; @() }
+            function global:Get-Process { param($Id, $ErrorAction) $null = $Id, $ErrorAction; [pscustomobject]@{ Id = 1234; ProcessName = 'dnscrypt-proxy' } }
+            function global:Resolve-DnsName { throw 'skip' }
+            $netCtx = Get-ArsenikNetworkContext
+            $loopbackOk = ($netCtx.LocalDnsProxy -match 'dnscrypt-proxy\.exe \(127\.0\.0\.53:53\)')
+
+            # 3. prompt shows [!] instead of stale native [42] on a new cmdlet error while preserving LASTEXITCODE
+            $Error.Clear()
+            $null = prompt
+            $global:LASTEXITCODE = 42
+            Get-Item -LiteralPath 'C:\__arsenik_no_such_w6_file__' -ErrorAction SilentlyContinue
+            $promptOut = prompt
+            $promptOk = ($promptOut -match '\[!\]' -and $promptOut -notmatch '\[42\]' -and $global:LASTEXITCODE -eq 42)
+
+            # 4. wau exposes -Offline switch and root/ps7 profile.ps1 match byte-for-byte
+            $wauCmd = Get-Command -Name 'wau' -ErrorAction Stop
+            $wauOk = $wauCmd.Parameters.ContainsKey('Offline')
+            $hRoot = (Get-FileHash -LiteralPath (Join-Path $env:ARSENIK_TEST_ROOT 'profile.ps1') -Algorithm SHA256).Hash
+            $hPs7 = (Get-FileHash -LiteralPath (Join-Path $env:ARSENIK_TEST_ROOT 'ps7\profile.ps1') -Algorithm SHA256).Hash
+            $profMatchOk = ($hRoot -eq $hPs7)
+
+            Write-Output ("W6_ALL_OK:{0}|inf={1}|lb={2}|prompt={3}|wau={4}|prof={5}" -f ($infBlockedOk -and $loopbackOk -and $promptOk -and $wauOk -and $profMatchOk), $infBlockedOk, $loopbackOk, $promptOk, $wauOk, $profMatchOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W6_ALL_OK:True'
+    }
 }

@@ -949,7 +949,9 @@ function global:wau {
 
         [Parameter(ParameterSetName = 'Scan')]
         [Alias('Durum', 'Check')]
-        [switch]$Scan
+        [switch]$Scan,
+
+        [switch]$Offline
     )
 
     $taskName = "KaanUtil-Winget-AutoUpdate"
@@ -959,7 +961,7 @@ function global:wau {
         try {
             $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
             $searcher = $session.CreateUpdateSearcher()
-            $searcher.Online = $false
+            $searcher.Online = (-not $Offline)
             $searchResult = $searcher.Search("IsInstalled=0 and Type='Software' and IsHidden=0")
             $updates = $searchResult.Updates
             if ($null -eq $updates -or $updates.Count -eq 0) {

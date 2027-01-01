@@ -869,7 +869,7 @@ function global:Get-ArsenikNetworkContext {
                     }
                     foreach ($ep in $eps) {
                         $la = [string]$ep.LocalAddress
-                        if ($la -notin @('127.0.0.1', '::1', '0.0.0.0', '::')) { continue }
+                        if ($la -notlike '127.*' -and $la -notin @('::1', '0.0.0.0', '::')) { continue }
                         $owningPid = [int]$ep.OwningProcess
                         if ($owningPid -le 4) { continue }
                         $proc = Get-Process -Id $owningPid -ErrorAction SilentlyContinue
@@ -884,9 +884,9 @@ function global:Get-ArsenikNetworkContext {
                     $nsLines = @(& $netstatExe -ano 2>$null)
                     foreach ($nl in $nsLines) {
                         $lineText = [string]$nl
-                        $m = [regex]::Match($lineText, '^\s*UDP\s+(\[?::1?\]?|127\.0\.0\.1|0\.0\.0\.0):53\s+\S+\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')
+                        $m = [regex]::Match($lineText, '^\s*UDP\s+(\[?::1?\]?|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0):53\s+\S+\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')
                         if (-not $m.Success) {
-                            $m = [regex]::Match($lineText, '^\s*TCP\s+(\[?::1?\]?|127\.0\.0\.1|0\.0\.0\.0):53\s+\S+\s+(?:LISTENING|LISTEN)\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')
+                            $m = [regex]::Match($lineText, '^\s*TCP\s+(\[?::1?\]?|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0):53\s+\S+\s+(?:LISTENING|LISTEN)\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')
                         }
                         if (-not $m.Success) { continue }
                         $la = $m.Groups[1].Value.Trim('[', ']')
