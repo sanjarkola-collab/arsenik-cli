@@ -119,6 +119,10 @@ function global:Get-ArsenikSpeedProfileVerdict {
             if ($null -ne $jitVal)  { $checks.Add([pscustomobject]@{ Metric = 'Jitter'; Actual = ("{0} ms" -f $jitVal); Target = '<= 10 ms'; Passed = ([double]$jitVal -le 10.0) }) }
             if ($null -ne $ulVal)   { $checks.Add([pscustomobject]@{ Metric = 'Yukleme Hizi'; Actual = ("{0} Mbps" -f $ulVal); Target = '>= 10 Mbps'; Passed = ([double]$ulVal -ge 10.0) }) }
         }
+        'Tam' {
+            if ($null -ne $dlVal)   { $checks.Add([pscustomobject]@{ Metric = 'Indirme Hizi'; Actual = ("{0} Mbps" -f $dlVal); Target = '>= 25 Mbps'; Passed = ([double]$dlVal -ge 25.0) }) }
+            if ($gradeRank -ge 0)   { $checks.Add([pscustomobject]@{ Metric = 'Bufferbloat'; Actual = $wfGrade; Target = 'A+/A/B'; Passed = ($gradeRank -ge 3) }) }
+        }
         'Bufferbloat' {
             if ($gradeRank -ge 0)   { $checks.Add([pscustomobject]@{ Metric = 'Bufferbloat'; Actual = $wfGrade; Target = 'A+/A/B'; Passed = ($gradeRank -ge 3) }) }
         }
@@ -934,7 +938,15 @@ function global:hiz-profil {
         }
         return
     }
-    return (hiz-capraz -SpeedProfile $Profil -CompareLast:$CompareLast -Json:$Json -CooldownSec $CooldownSec -ExportPath $ExportPath -ExportFormat $ExportFormat)
+    $hpParams = @{
+        SpeedProfile = $Profil
+        CompareLast  = [bool]$CompareLast
+        Json         = [bool]$Json
+        ExportFormat = $ExportFormat
+    }
+    if ($PSBoundParameters.ContainsKey('CooldownSec')) { $hpParams['CooldownSec'] = $CooldownSec }
+    if (-not [string]::IsNullOrWhiteSpace($ExportPath)) { $hpParams['ExportPath'] = $ExportPath }
+    return (hiz-capraz @hpParams)
 }
 
 function global:fast        { hiz-capraz -FastOnly @args }
@@ -1056,6 +1068,7 @@ function global:speedtest {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
         [string[]]$CliArgs,
+        [ValidateRange(5, 600)]
         [int]$TimeoutSeconds = 90,
         [switch]$Json
     )
@@ -1069,7 +1082,11 @@ function global:speedtest {
         $psi.Arguments = if ($Json) {
             '--accept-license --accept-gdpr -f json'
         } elseif ($CliArgs -and $CliArgs.Count -gt 0) {
-            $CliArgs -join ' '
+            if (Get-Command -Name 'Format-ArsenikCliArgument' -CommandType Function -ErrorAction SilentlyContinue) {
+                (@($CliArgs | ForEach-Object { Format-ArsenikCliArgument -Value ([string]$_) }) -join ' ')
+            } else {
+                (@($CliArgs | ForEach-Object { $s = [string]$_; if ($s -match '[\s"]') { '"' + $s.Replace('"', '\"') + '"' } else { $s } }) -join ' ')
+            }
         } else {
             '--accept-license --accept-gdpr'
         }
@@ -1083,6 +1100,7 @@ function global:speedtest {
             $proc = [System.Diagnostics.Process]::Start($psi)
             if ($proc) {
                 $stdOutTask = if ($Json) { $proc.StandardOutput.ReadToEndAsync() } else { $null }
+                $stdErrTask = if ($Json) { $proc.StandardError.ReadToEndAsync() } else { $null }
                 $completed = $proc.WaitForExit($TimeoutSeconds * 1000)
                 if (-not $completed) {
                     if (-not $Json) {
@@ -1090,6 +1108,7 @@ function global:speedtest {
                     }
                     try { $proc.Kill() } catch { $null = $_ }
                 } else {
+                    if ($stdErrTask) { $null = $stdErrTask.GetAwaiter().GetResult() }
                     $executed = ($proc.ExitCode -eq 0)
                     if ($executed -and $Json -and $stdOutTask) {
                         return $stdOutTask.GetAwaiter().GetResult().Trim()

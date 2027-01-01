@@ -29,7 +29,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Verify UTF-8 BOM and AST syntax (PS 5.1 & PS 7+)
+      - name: Verify UTF-8 BOM, CRLF, and AST syntax (PS 5.1 & PS 7+)
         shell: pwsh
         run: |
           $files = Get-ChildItem -Path . -Include *.ps1 -Recurse -File
@@ -37,6 +37,10 @@ jobs:
             $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
             if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
               throw "Missing UTF-8 BOM: $($f.FullName)"
+            }
+            $text = [System.IO.File]::ReadAllText($f.FullName, [System.Text.Encoding]::UTF8)
+            if ($text -match '(?<!\r)\n') {
+              throw "Non-CRLF line ending (bare LF) in: $($f.FullName)"
             }
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
@@ -91,17 +95,12 @@ jobs:
         run: |
           & .\Install-ArsenikProfile.ps1 -DryRun
           & .\Install-ArsenikProfile.ps1 -NoBackup -Confirm:$false
-          & powershell.exe -NoLogo -NoProfile -NonInteractive -Command {
-            . "$env:USERPROFILE\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1"
-            yardim | Out-Null
-            arsenik-doktor | Out-Null
-          }
+          $myDocs = [Environment]::GetFolderPath('MyDocuments')
+          $ps5Prof = Join-Path $myDocs 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'
+          $ps7Prof = Join-Path $myDocs 'PowerShell\Microsoft.PowerShell_profile.ps1'
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -Command "& { . '$ps5Prof'; yardim | Out-Null; arsenik-doktor | Out-Null }"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & pwsh.exe -NoLogo -NoProfile -NonInteractive -Command {
-            . "$env:USERPROFILE\Documents\PowerShell\Microsoft.PowerShell_profile.ps1"
-            yardim | Out-Null
-            arsenik-doktor | Out-Null
-          }
+          & pwsh.exe -NoLogo -NoProfile -NonInteractive -Command "& { [System.Threading.Thread]::CurrentThread.CurrentCulture = 'tr-TR'; . '$ps7Prof'; yardim | Out-Null; arsenik-doktor | Out-Null; reload-profile }"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Adversarial Verification Suite (M1)

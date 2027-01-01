@@ -35,7 +35,8 @@ function global:Invoke-ArsenikCliProcess {
         if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
             $timedOut = $true
             try {
-                & taskkill.exe /T /F /PID $proc.Id 2>$null | Out-Null
+                $tkExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                & $tkExe /T /F /PID $proc.Id 2>$null | Out-Null
             } catch { $null = $_ }
             try {
                 if (-not $proc.HasExited) { $proc.Kill() }
@@ -109,11 +110,13 @@ function global:Invoke-ArsenikDeElevatedCliProcess {
         return $crt.Replace('%', '%%')
     }
 
-    $hasComplexQuotes = $false
-    foreach ($a in @($ArgumentList)) {
-        if ($null -ne $a -and ($a.Contains('"') -or $a.Contains("`n") -or $a.Contains("`r"))) {
-            $hasComplexQuotes = $true
-            break
+    $hasComplexQuotes = ($FilePath.Contains('"') -or $FilePath.Contains("`n") -or $FilePath.Contains("`r"))
+    if (-not $hasComplexQuotes) {
+        foreach ($a in @($ArgumentList)) {
+            if ($null -ne $a -and ($a.Contains('"') -or $a.Contains("`n") -or $a.Contains("`r"))) {
+                $hasComplexQuotes = $true
+                break
+            }
         }
     }
 
@@ -192,13 +195,20 @@ public static class ArsenikDeElevateTokenLauncher {
         }
         int mySession = Process.GetCurrentProcess().SessionId;
         Process exp = null;
-        foreach (Process p in procs) {
-            if (p.SessionId == mySession) {
-                exp = p;
-                break;
+        try {
+            foreach (Process p in procs) {
+                if (p.SessionId == mySession) {
+                    exp = p;
+                    break;
+                }
             }
+            if (exp == null) {
+                throw new InvalidOperationException("No active explorer.exe process found in current session.");
+            }
+        } catch {
+            foreach (Process p in procs) { p.Dispose(); }
+            throw;
         }
-        if (exp == null) exp = procs[0];
 
         IntPtr hProc = IntPtr.Zero;
         IntPtr hTok = IntPtr.Zero;
@@ -226,6 +236,7 @@ public static class ArsenikDeElevateTokenLauncher {
             if (hDup != IntPtr.Zero) CloseHandle(hDup);
             if (hTok != IntPtr.Zero) CloseHandle(hTok);
             if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            foreach (Process p in procs) { p.Dispose(); }
         }
     }
 }
@@ -337,14 +348,15 @@ public static class ArsenikDeElevateTokenLauncher {
                 } catch { $null = $_ }
                 if ($childStillRunning -or $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                     $timedOut = $true
-                    try { & taskkill.exe /T /F /PID $launchedPid 2>$null | Out-Null } catch { $null = $_ }
+                    $tkExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                    try { & $tkExe /T /F /PID $launchedPid 2>$null | Out-Null } catch { $null = $_ }
                     try {
                         $cimProcs = @(Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue | Where-Object {
                             $_.CommandLine -and $_.CommandLine.IndexOf($runId, [StringComparison]::OrdinalIgnoreCase) -ge 0
                         })
                         foreach ($cp in $cimProcs) {
                             try {
-                                & taskkill.exe /T /F /PID $cp.ProcessId 2>$null | Out-Null
+                                & $tkExe /T /F /PID $cp.ProcessId 2>$null | Out-Null
                             } catch {
                                 try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
                             }
@@ -365,8 +377,9 @@ public static class ArsenikDeElevateTokenLauncher {
             }
 
             $pinfo = New-Object System.Diagnostics.ProcessStartInfo
+            $sysCmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
             $pinfo.FileName = $runasCmd
-            $pinfo.Arguments = ('/trustlevel:0x20000 "cmd.exe /c \"{0}\""' -f $cmdFile)
+            $pinfo.Arguments = ('/trustlevel:0x20000 "{0} /c \"{1}\""' -f $sysCmdExe, $cmdFile)
             $pinfo.RedirectStandardOutput = $true
             $pinfo.RedirectStandardError = $true
             $pinfo.UseShellExecute = $false
@@ -430,7 +443,8 @@ public static class ArsenikDeElevateTokenLauncher {
                     })
                     foreach ($cp in $cimProcs) {
                         try {
-                            & taskkill.exe /T /F /PID $cp.ProcessId 2>$null | Out-Null
+                            $tkExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                            & $tkExe /T /F /PID $cp.ProcessId 2>$null | Out-Null
                         } catch {
                             try { Stop-Process -Id $cp.ProcessId -Force -ErrorAction SilentlyContinue } catch { $null = $_ }
                         }
@@ -512,7 +526,7 @@ function global:cliguncelle {
 
     $effectiveSilent = ($Silent -or $Json)
     $isSimulation = ($PSBoundParameters.ContainsKey('WhatIf') -and $PSBoundParameters['WhatIf']) -or $WhatIfPreference -or $DryRun
-    if (-not $isSimulation) { $null = $PSCmdlet.ShouldProcess('CLI Araclari', 'Guncelle') }
+    if (-not $isSimulation -and -not $PSCmdlet.ShouldProcess('CLI Araclari', 'Guncelle')) { return }
 
     $shouldRunTool = {
         param([string[]]$Keys)
@@ -1254,14 +1268,14 @@ function global:cliguncelle {
             $localModCount = $modNames.Count
             $cliResults.Add([PSCustomObject]@{
                 Tool       = 'psmodules'
-                Status     = 'Guncel'
+                Status     = 'Simulasyon'
                 Action     = "Get-Module ($localModCount yerel modul)"
                 Diagnostic = 'Basarili (DryRun ag taramasi kapali)'
             })
         } else {
             try {
                 if (Get-Command Update-PSResource -ErrorAction SilentlyContinue) {
-                    Update-PSResource -TrustRepository -ErrorAction Stop
+                    Update-PSResource -ErrorAction Stop
                     $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Basarili'; Action = 'Update-PSResource'; Diagnostic = 'Basarili' })
                 } elseif (Get-Command Update-Module -ErrorAction SilentlyContinue) {
                     Update-Module -ErrorAction Stop
@@ -1305,7 +1319,7 @@ function global:cliguncelle {
         }
         $updatedCount = @($cliResults | Where-Object { $_.Status -eq 'Basarili' }).Count
         $skippedCount = @($cliResults | Where-Object { $_.Status -in @('Atlandi', 'Guncel') }).Count
-        $failedCount = @($cliResults | Where-Object { $_.Status -notin @('Basarili', 'Guncel', 'Atlandi') -and $_.Status -notlike '*Guncelleme*' -and $_.Status -notlike 'Tarama Siniri*' -and $_.Status -notlike 'Kilitli*' }).Count
+        $failedCount = @($cliResults | Where-Object { $_.Status -notin @('Basarili', 'Guncel', 'Atlandi', 'Simulasyon', 'Tarandi') -and $_.Status -notlike '*Guncelleme*' -and $_.Status -notlike 'Kismi*' -and $_.Status -notlike 'Tarama Siniri*' -and $_.Status -notlike 'Kilitli*' }).Count
         return ([ordered]@{
             TimestampUtc = [DateTime]::UtcNow.ToString('o')
             DryRun       = [bool]$isSimulation

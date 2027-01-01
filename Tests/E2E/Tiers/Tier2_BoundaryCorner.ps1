@@ -194,14 +194,16 @@ Describe 'Tier 2: Network Resilience & HTTP 429 Simulation' -Tier 2 {
     It 'T2.14: Offline network condition produces informative warning in pingzero' {
         $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            function global:Measure-KaanProfileLatency { return $null }
             try {
-                pingzero -HostName '192.0.2.1' # TEST-NET-1 unroutable IP
+                pingzero -Count 1
                 Write-Output 'UNROUTABLE_PING_HANDLED'
             } catch {
                 Write-Output ('UNROUTABLE_PING_CAUGHT:' + $_.Exception.Message)
             }
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0
+        Assert-Match -Actual $result.StdOut -Pattern 'UNROUTABLE_PING_HANDLED'
     }
 }
 
@@ -356,7 +358,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
             . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
             $modRes = @(cliguncelle -IncludeModules -Tool 'psmodules' -DryRun -Silent)
             $noneRes = @(cliguncelle -Tool 'non_existent_tool_xyz' -DryRun -Silent)
-            Write-Output ('MOD_OK:' + ($modRes.Count -eq 1 -and $modRes[0].Tool -eq 'psmodules' -and $modRes[0].Status -eq 'Guncel'))
+            Write-Output ('MOD_OK:' + ($modRes.Count -eq 1 -and $modRes[0].Tool -eq 'psmodules' -and $modRes[0].Status -eq 'Simulasyon'))
             Write-Output ('NONE_OK:' + ($noneRes.Count -eq 0))
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
@@ -759,7 +761,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Match -Actual $result.StdOut -Pattern 'NEW_JSON_CONTRACTS_OK:True'
     }
 
-    It 'T2.29: hiz-profil and hiz-capraz -SpeedProfile expose validated profile routing and reject invalid names' {
+    It 'T2.35: hiz-profil and hiz-capraz -SpeedProfile expose validated profile routing and reject invalid names' {
         $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
         $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
             Set-StrictMode -Version Latest
@@ -782,5 +784,39 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'SPEED_PROFILE_OK:True'
+    }
+
+    It 'T2.36: Deep audit P1 regressions (env-bul GITHUB_PAT, otokapat invalid input, yukselt flags, Test-BinaryTrust unsigned)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 20000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+
+            $env:GITHUB_PAT = 'fake-pat-sentinel-123456'
+            $envObj = env-bul 'GITHUB_PAT' -Json | ConvertFrom-Json
+            $patRows = @($envObj.Variables | Where-Object { $_.Name -eq 'GITHUB_PAT' })
+            $patRedacted = ($patRows.Count -eq 1 -and $patRows[0].Value -eq '<REDACTED>' -and $patRows[0].Redacted -eq $true)
+            $envOracleObj = env-bul 'sentinel-123456' -Json | ConvertFrom-Json
+            $oraclePat = @($envOracleObj.Variables | Where-Object { $_.Name -eq 'GITHUB_PAT' })
+            $noOracle = ($oraclePat.Count -eq 0)
+
+            $otoBad = (otokapat 'invalid_xyz' -Test -Json | ConvertFrom-Json)
+            $otoOk = ($otoBad.Success -eq $false)
+
+            $yukseltSimple = ((Get-Command -Name 'yukselt').CmdletBinding -ne $true)
+
+            $fakeExe = Join-Path ([IO.Path]::GetTempPath()) ("fake_speedtest_" + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $fakeExe -Force | Out-Null
+            $fakeBin = Join-Path $fakeExe 'speedtest.exe'
+            [IO.File]::WriteAllText($fakeBin, 'not ookla')
+            $trustRejected = -not (Test-BinaryTrust -Path $fakeBin)
+            Remove-Item -LiteralPath $fakeExe -Recurse -Force -ErrorAction SilentlyContinue
+
+            Write-Output ("P1_REGRESSIONS_OK:{0}" -f ($patRedacted -and $noOracle -and $otoOk -and $yukseltSimple -and $trustRejected))
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'P1_REGRESSIONS_OK:True'
     }
 }

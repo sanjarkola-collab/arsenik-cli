@@ -533,7 +533,7 @@ function global:dnsleak {
         try {
             $bashRaw = Invoke-RestMethod -Uri 'https://bash.ws/id' -TimeoutSec $TimeoutSec -ErrorAction Stop
             $bashId = if ($null -ne $bashRaw) { ([string]$bashRaw).Trim() } else { '' }
-            if (-not [string]::IsNullOrWhiteSpace($bashId)) {
+            if ($bashId -cmatch '^[A-Za-z0-9_-]{1,64}$') {
                 1..6 | ForEach-Object { try { $null = [System.Net.Dns]::GetHostAddresses("$($_).$bashId.bash.ws") } catch { $null = $_ } }
                 Start-Sleep -Milliseconds 300
                 $bashData = Invoke-RestMethod -Uri "https://bash.ws/dnsleak/test/${bashId}?json" -TimeoutSec ([math]::Max($TimeoutSec, 5)) -ErrorAction Stop

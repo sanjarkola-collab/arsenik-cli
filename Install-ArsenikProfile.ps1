@@ -49,13 +49,16 @@ if ($Uninstall) {
     foreach ($target in @(
         (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'),
         (Join-Path $ps5Dir 'profile.ps1'),
+        (Join-Path $ps5Dir 'Install-ArsenikProfile.ps1'),
         (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1'),
         (Join-Path $ps7Dir 'profile.ps1')
     )) {
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
     }
-    $subTarget = Join-Path $ps5Dir 'subsystems'
-    if (Test-Path -LiteralPath $subTarget) { Remove-Item -LiteralPath $subTarget -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($rmDir in @('subsystems', 'ps7', 'Tests', 'examples')) {
+        $dirTarget = Join-Path $ps5Dir $rmDir
+        if (Test-Path -LiteralPath $dirTarget) { Remove-Item -LiteralPath $dirTarget -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 
     $backupsRoot = Join-Path $ps5Dir 'backups'
     if (Test-Path -LiteralPath $backupsRoot) {
@@ -240,6 +243,7 @@ try {
         $installedScripts = @(
             (Join-Path $ps5Dir 'profile.ps1'),
             (Join-Path $ps5Dir 'Microsoft.PowerShell_profile.ps1'),
+            (Join-Path $ps5Dir 'Install-ArsenikProfile.ps1'),
             (Join-Path $ps7Dir 'profile.ps1'),
             (Join-Path $ps7Dir 'Microsoft.PowerShell_profile.ps1')
         ) + @(Get-ChildItem -LiteralPath (Join-Path $ps5Dir 'subsystems') -Filter '*.ps1' -Recurse -File | Select-Object -ExpandProperty FullName)
@@ -290,6 +294,9 @@ try {
                 } else {
                     Write-Host ('  [->] Kuruluyor: {0} ({1})...' -f $tool.Cmd, $tool.Id) -ForegroundColor Yellow
                     & $wingetCmd.Source install --id $tool.Id --exact --accept-package-agreements --accept-source-agreements --disable-interactivity
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Warning ("{0} kurulumu sifirdan farkli kodla sonlandi ({1})." -f $tool.Id, $LASTEXITCODE)
+                    }
                 }
             }
         }

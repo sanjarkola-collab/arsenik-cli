@@ -85,12 +85,14 @@ function global:Get-KaanProfileRoot {
     }
 
     # 4. Standard Documents Directory Candidates
-    $docCandidates = @(
-        (Join-Path $HOME 'Documents\WindowsPowerShell'),
-        (Join-Path $HOME 'Documents\PowerShell'),
-        (Join-Path (Get-KaanProfileShellFolder -Name 'MyDocuments') 'WindowsPowerShell'),
-        (Join-Path (Get-KaanProfileShellFolder -Name 'MyDocuments') 'PowerShell')
-    )
+    $myDocs = Get-KaanProfileShellFolder -Name 'MyDocuments'
+    $docCandidates = [System.Collections.Generic.List[string]]::new()
+    $docCandidates.Add((Join-Path $HOME 'Documents\WindowsPowerShell'))
+    $docCandidates.Add((Join-Path $HOME 'Documents\PowerShell'))
+    if (-not [string]::IsNullOrWhiteSpace($myDocs)) {
+        $docCandidates.Add((Join-Path $myDocs 'WindowsPowerShell'))
+        $docCandidates.Add((Join-Path $myDocs 'PowerShell'))
+    }
     foreach ($cand in $docCandidates) {
         if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath (Join-Path $cand 'subsystems') -PathType Container)) {
             $script:ArsenikProfileRoot = $cand
@@ -193,11 +195,15 @@ function global:Test-KaanProfileElevated {
         $principal = [System.Security.Principal.WindowsPrincipal]::new($identity)
         $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
     } catch {
+        $fbIdentity = $null
         try {
-            $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+            $fbIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $principal = New-Object Security.Principal.WindowsPrincipal($fbIdentity)
             $isAdmin = $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
         } catch {
             $isAdmin = $false
+        } finally {
+            if ($null -ne $fbIdentity) { $fbIdentity.Dispose() }
         }
     } finally {
         if ($null -ne $identity) {
@@ -258,6 +264,10 @@ function global:Import-KaanProfileFunction {
     # -- MODE 1: Explicit Subsystem Loading (-Subsystem [ -Function ])
     if ($PSCmdlet.ParameterSetName -eq 'BySubsystem' -or (-not [string]::IsNullOrWhiteSpace($Subsystem))) {
         $subKey = $Subsystem.Trim().ToLowerInvariant()
+        if ($subKey -cnotmatch '^[a-z0-9_-]+$') {
+            Write-Host "  [HATA] Gecersiz alt sistem adi (yol gecisi engellendi): '$Subsystem'" -ForegroundColor Red
+            return $false
+        }
         if (-not $global:ArsenikLoadedSubsystems.ContainsKey($subKey)) {
             $root = Get-KaanProfileRoot
             $subsystemsDir = Join-Path $root 'subsystems'
@@ -292,8 +302,9 @@ function global:Import-KaanProfileFunction {
     }
 
     # -- MODE 2: Function Resolution by Name (-Name <string>)
-    # 1. Fast-Path: Function already active in session
-    if (Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue) {
+    # 1. Fast-Path: Function already active in session (skip unloaded lazy stubs!)
+    $existingCmd = Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue
+    if ($existingCmd -and (-not $existingCmd.Definition.Contains('Invoke-ArsenikLazy'))) {
         return $true
     }
 
@@ -311,7 +322,9 @@ function global:Import-KaanProfileFunction {
         'gs'='core'; 'ga'='core'; 'gcommit'='core'; 'gp'='core'; 'gl'='core'; 'gd'='core'; 'gb'='core'; 'gco'='core'; 'gundo'='core';
         'Get-KaanProfileRoot'='core'; 'Get-KaanUtilRoot'='core'; 'Test-KaanProfileElevated'='core'; 'Import-KaanProfileFunction'='core'; 'Get-KaanProfileShellFolder'='core';
         'durum'='system'; 'uptime'='system'; 'admin'='system'; 'sudo'='system'; 'su'='system'; 'yukselt'='system';
-        'guncelle'='system'; 'güncelle'='system'; '-guncelle'='system'; 'guncelle-tam'='system'; 'güncelle-tam'='system'; 'guncelle-sistem'='system'; 'güncelle-sistem'='system';
+        'guncelle'='system'; 'güncelle'='system'; '-guncelle'='system'; 'guncelle-tam'='system'; 'güncelle-tam'='system'; 'guncelle-sistem'='system'; 'güncelle-sistem'='system'; 'guncelle-full'='system'; 'güncelle-full'='system';
+        'profil-bench'='core'; 'env-bul'='core'; 'git-ozet'='core'; 'zd'='core'; 'dosya-hash'='core';
+        'Test-ArsenikLocalPlugin'='tools';
         'cliguncelle'='system'; 'cli-guncelle'='system'; 'cligüncelle'='system';
         'donanim-guncelle'='system'; 'donanım-güncelle'='system'; 'driverguncelle'='system'; 'driver-liste'='system'; 'sistem-saglik'='system'; 'sistem-sağlık'='system';
         'otokapat'='system'; 'iptalkapat'='system'; 'temizle'='system'; 'wau'='system';
@@ -614,7 +627,8 @@ function global:arsenik-doktor {
     $traceList = @(if (Test-Path -LiteralPath 'Variable:global:ArsenikProfileTrace') { (Get-Variable -Name 'ArsenikProfileTrace' -Scope Global -ValueOnly -ErrorAction SilentlyContinue) })
     $traceCount = $traceList.Count
     $traceErrCount = if ($traceCount -gt 0) {
-        @($traceList | Where-Object { $_ -match '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b' }).Count
+        $tRxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+        @($traceList | Where-Object { [regex]::IsMatch([string]$_, '\b(?:fail|failed|error|hata|not found|recursion|exception|hatasi)\b', $tRxOpts) }).Count
     } else { 0 }
     $cp = [Console]::OutputEncoding.CodePage
 
@@ -647,7 +661,11 @@ function global:arsenik-doktor {
 
     $toolRows = [System.Collections.Generic.List[object]]::new()
     foreach ($tool in $tools) {
-        $found = Get-Command -Name $tool.Cmd -ErrorAction Ignore | Select-Object -First 1
+        $found = if ($tool.Cmd -eq 'python.exe') {
+            Get-Command -Name $tool.Cmd -CommandType Application -All -ErrorAction Ignore | Where-Object { $_.Source -notmatch '(?i)\\WindowsApps\\python\.exe$' } | Select-Object -First 1
+        } else {
+            Get-Command -Name $tool.Cmd -ErrorAction Ignore | Select-Object -First 1
+        }
         if ($found) {
             $ver = ''
             try {
@@ -860,7 +878,8 @@ function global:env-bul {
     )
 
     $filterNorm = if ($Filter) { $Filter.Trim().ToLowerInvariant() } else { '' }
-    $secretNameRx = '(?i)(?:KEY|TOKEN|SECRET|PASS|AUTH|HASH|SESSION|CRED|CERT|COOKIE|PRIVATE)'
+    $secretNameRx = '(?i)(?:KEY|TOKEN|SECRET|PASS|PWD|AUTH|HASH|SESSION|CRED|CERT|COOKIE|PRIVATE|(?:^|_)PAT$|CONN|DSN|WEBHOOK|BEARER|JWT|SMTP|DATABASE_URL|REDIS_URL|MONGO|POSTGRES)'
+    $secretValRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|://[^:/\s]+:[^@/\s]+@)'
 
     $envRows = [System.Collections.Generic.List[object]]::new()
     if (-not $PathOnly -and -not $DeadOnly) {
@@ -868,10 +887,13 @@ function global:env-bul {
         foreach ($k in ($allVars.Keys | Sort-Object)) {
             $kStr = [string]$k
             $vStr = [string]$allVars[$k]
-            if ($filterNorm -and -not $kStr.ToLowerInvariant().Contains($filterNorm) -and -not $vStr.ToLowerInvariant().Contains($filterNorm)) {
-                continue
+            $isSecret = [regex]::IsMatch($kStr, $secretNameRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant) -or
+                        [regex]::IsMatch($vStr, $secretValRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
+            if ($filterNorm) {
+                $matchName = $kStr.ToLowerInvariant().Contains($filterNorm)
+                $matchVal = (-not $isSecret) -and $vStr.ToLowerInvariant().Contains($filterNorm)
+                if (-not $matchName -and -not $matchVal) { continue }
             }
-            $isSecret = [regex]::IsMatch($kStr, $secretNameRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
             $envRows.Add([pscustomobject]@{
                 Name     = $kStr
                 Value    = if ($isSecret) { '<REDACTED>' } else { $vStr }
@@ -1244,8 +1266,16 @@ function global:dosya-hash {
 
     $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
     $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm $Algorithm -ErrorAction Stop).Hash.ToUpperInvariant()
-    $expClean = if (-not [string]::IsNullOrWhiteSpace($Expected)) { ($Expected.Trim() -replace '[^0-9A-Fa-f]', '').ToUpperInvariant() } else { '' }
-    $matched = if (-not [string]::IsNullOrWhiteSpace($expClean)) { $h.Equals($expClean, [StringComparison]::OrdinalIgnoreCase) } else { $null }
+    $expClean = ''
+    if (-not [string]::IsNullOrWhiteSpace($Expected)) {
+        $stripped = ($Expected.Trim() -replace '^(?i)(?:sha(?:1|256|384|512)|md5)[:\s=]+', '') -replace '[\s:-]+', ''
+        if ($stripped -cmatch '^[0-9A-Fa-f]+$') {
+            $expClean = $stripped.ToUpperInvariant()
+        } else {
+            $expClean = '__INVALID__'
+        }
+    }
+    $matched = if ($expClean -eq '__INVALID__') { $false } elseif (-not [string]::IsNullOrWhiteSpace($expClean)) { $h.Equals($expClean, [StringComparison]::OrdinalIgnoreCase) } else { $null }
 
     if ($Json) {
         return ([ordered]@{

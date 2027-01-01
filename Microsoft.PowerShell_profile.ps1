@@ -28,11 +28,12 @@ function global:kaantrace {
         Write-Host '  Profil izi bos - kaydedilmis hata yok.' -ForegroundColor Green
         return
     }
-    $errRegex = '(?i)\b(fail|failed|error|hata|not found|recursion|exception|hatasi)\b'
+    $errRegex = '\b(?:fail|failed|error|hata|not found|recursion|exception|hatasi)\b'
+    $rxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
     $errCount = 0
     $infoCount = 0
     foreach ($entry in $global:ArsenikProfileTrace) {
-        if ($entry -match $errRegex) { $errCount++ } else { $infoCount++ }
+        if ([regex]::IsMatch($entry, $errRegex, $rxOpts)) { $errCount++ } else { $infoCount++ }
     }
     if ($errCount -eq 0) {
         Write-Host ("  [OK] Hata yok ({0} bilgi kaydi):" -f $infoCount) -ForegroundColor Green
@@ -40,7 +41,7 @@ function global:kaantrace {
         Write-Host ("  [!] {0} hata, {1} bilgi kaydi:" -f $errCount, $infoCount) -ForegroundColor Yellow
     }
     foreach ($entry in $global:ArsenikProfileTrace) {
-        $col = if ($entry -match $errRegex) { 'Red' } else { 'DarkGray' }
+        $col = if ([regex]::IsMatch($entry, $errRegex, $rxOpts)) { 'Red' } else { 'DarkGray' }
         Write-Host ('  ' + $entry) -ForegroundColor $col
     }
 }
@@ -140,7 +141,7 @@ function global:chrome {
 function global:mkcd {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true, Position = 0)][string]$Path)
-    $null = New-Item -ItemType Directory -Path $Path -Force
+    $null = New-Item -ItemType Directory -Path $Path -Force -ErrorAction Stop
     Set-Location -LiteralPath $Path
 }
 
@@ -297,7 +298,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                     Set-PSReadLineOption -AddToHistoryHandler {
                         param([string]$line)
                         if ([string]::IsNullOrWhiteSpace($line)) { return $false }
-                        $secretRx = '(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z\-_]{20,}|(?i)(?:password|apikey|api_key|secret|token)\s*[:=]\s*\S+|(?i)ConvertTo-SecureString\s+.*-AsPlainText)'
+                        $secretRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|Authorization:\s*(?:Bearer|Basic)\s+\S+|(?:-|--)(?:password|passwd|pwd|token|api[-_]?key|secret)\s+\S+|://[^:/\s]+:[^@/\s]+@|(?i)(?:password|apikey|api_key|secret|token)\s*[:=]\s*\S+|(?i)ConvertTo-SecureString\s+.*-AsPlainText)'
                         return (-not [regex]::IsMatch($line, $secretRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                     } -ErrorAction Stop
                 } catch { $null = $_ }
@@ -317,8 +318,13 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                         Member           = "$esc[38;2;122;162;247m"
                         Error            = "$esc[38;2;247;118;142m"
                         Default          = "$esc[38;2;192;202;245m"
-                        InlinePrediction = "$esc[38;2;86;95;137m"
                     } -ErrorAction SilentlyContinue
+                } catch { $null = $_ }
+                try {
+                    $psrlMod = Get-Module -Name PSReadLine -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($null -ne $psrlMod -and $psrlMod.Version -ge [version]'2.2.0') {
+                        Set-PSReadLineOption -Colors @{ InlinePrediction = "$esc[38;2;86;95;137m" } -ErrorAction SilentlyContinue
+                    }
                 } catch { $null = $_ }
 
                 if ($PSVersionTable.PSVersion.Major -ge 7) {
@@ -406,7 +412,7 @@ function global:Invoke-ArsenikLazy {
     }
 
     if (-not $global:ArsenikLoadedSubsystems.ContainsKey($Module)) {
-        if ($Module -match '[\\/]') {
+        if ($Module -cnotmatch '^[A-Za-z0-9_-]+$') {
             Write-Error ("Gecersiz alt sistem adi (yol gecisi engellendi): '$Module'")
             return
         }
@@ -421,9 +427,9 @@ function global:Invoke-ArsenikLazy {
                     foreach ($stubName in $global:ArsenikStubs[$Module]) {
                         $targetCmd = Get-Command -Name $stubName -ErrorAction SilentlyContinue
                         if ($targetCmd -and $targetCmd.CommandType -eq [System.Management.Automation.CommandTypes]::Function -and -not $targetCmd.Definition.Contains('Invoke-ArsenikLazy')) {
-                            Set-Item -Path ("Function:\" + $stubName) -Value $targetCmd.ScriptBlock -Force -ErrorAction SilentlyContinue -WhatIf:$false
+                            Set-Item -Path ("Function:\global:" + $stubName) -Value $targetCmd.ScriptBlock -Force -ErrorAction SilentlyContinue -WhatIf:$false
                         } elseif ($targetCmd -and $targetCmd.CommandType -eq [System.Management.Automation.CommandTypes]::Alias) {
-                            Remove-Item -Path ("Function:\" + $stubName) -Force -ErrorAction SilentlyContinue -WhatIf:$false
+                            Remove-Item -Path ("Function:\global:" + $stubName) -Force -ErrorAction SilentlyContinue -WhatIf:$false
                         }
                     }
                 }
@@ -449,7 +455,11 @@ function global:Invoke-ArsenikLazy {
             $normCmd = Get-Command -Name $norm -ErrorAction SilentlyContinue
             if ($normCmd -and ($normCmd.CommandType -ne [System.Management.Automation.CommandTypes]::Function -or -not $normCmd.Definition.Contains('Invoke-ArsenikLazy'))) {
                 $cmdInfo = $normCmd
-                Set-Item -Path ("Function:\" + $Command) -Value ([scriptblock]::Create("& `"$norm`" @args")) -Force -ErrorAction SilentlyContinue
+                $aliasSb = {
+                    if ($MyInvocation.ExpectingInput) { $input | & $normCmd @args }
+                    else { & $normCmd @args }
+                }.GetNewClosure()
+                Set-Item -Path ("Function:\global:" + $Command) -Value $aliasSb -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -471,9 +481,9 @@ function global:Invoke-ArsenikLazy {
     }
 
     if ($cmdInfo.CommandType -eq [System.Management.Automation.CommandTypes]::Function -and $cmdInfo.ScriptBlock) {
-        Set-Item -Path ("Function:\" + $Command) -Value $cmdInfo.ScriptBlock -Force -ErrorAction SilentlyContinue -WhatIf:$false
+        Set-Item -Path ("Function:\global:" + $Command) -Value $cmdInfo.ScriptBlock -Force -ErrorAction SilentlyContinue -WhatIf:$false
     } elseif ($cmdInfo.CommandType -eq [System.Management.Automation.CommandTypes]::Alias) {
-        Remove-Item -Path ("Function:\" + $Command) -Force -ErrorAction SilentlyContinue -WhatIf:$false
+        Remove-Item -Path ("Function:\global:" + $Command) -Force -ErrorAction SilentlyContinue -WhatIf:$false
     }
 
     $paramCmd = if ($cmdInfo.CommandType -eq [System.Management.Automation.CommandTypes]::Alias -and $cmdInfo.ResolvedCommand) {
@@ -514,8 +524,7 @@ function global:Invoke-ArsenikLazy {
                 }
 
                 $isBoolVal = ($nextVal -is [bool]) -or
-                             ($nextVal -in @('True', 'False', '$true', '$false')) -or
-                             (($isSwitch -or (-not $meta -and $rawName -notin $global:ArsenikCommonValueParams)) -and $nextVal -in @(0, 1, '0', '1'))
+                             (($isSwitch -or (-not $meta -and $rawName -notin $global:ArsenikCommonValueParams)) -and ($nextVal -in @('True', 'False', '$true', '$false', 0, 1, '0', '1')))
 
                 if ($isBoolVal) {
                     $boolVal = if ($nextVal -is [bool]) {
@@ -544,7 +553,7 @@ function global:Invoke-ArsenikLazy {
                 }
 
                 if ($meta) {
-                    if ($meta.ParameterType -eq [System.Management.Automation.SwitchParameter] -or $meta.ParameterType -eq [bool]) {
+                    if ($meta.ParameterType -eq [System.Management.Automation.SwitchParameter]) {
                         $splatNamed[$meta.Name] = $true
                         $i++
                         continue
@@ -704,7 +713,16 @@ function global:Test-ArsenikLocalPlugin { if ($MyInvocation.ExpectingInput) { $i
 function global:Invoke-ArsenikLocalPluginLoad { if ($MyInvocation.ExpectingInput) { $input | Invoke-ArsenikLazy 'tools' 'Invoke-ArsenikLocalPluginLoad' $args } else { Invoke-ArsenikLazy 'tools' 'Invoke-ArsenikLocalPluginLoad' $args } }
 
 # Fast Global Aliases for Turkish-char / Hyphen Variants (Zero Function Parse Overhead)
-$script:arsenikAliases = @{
+    # Synchronous Alias Collision Purge (ensures gp/gl work even in redirected/non-interactive shells)
+    $syncAliasesToRemove = if ($PSVersionTable.PSVersion.Major -le 5) { @('curl', 'wget', 'gp', 'gl') } else { @('gp', 'gl') }
+    foreach ($sal in $syncAliasesToRemove) {
+        try {
+            if ($ExecutionContext.InvokeProvider.Item.Exists(('Alias:' + $sal), $true, $true)) {
+                $ExecutionContext.InvokeProvider.Item.Remove(('Alias:' + $sal), $false, $true, $true)
+            }
+        } catch { $null = $_ }
+    }
+    $script:arsenikAliases = @{
     'güncelle'         = 'guncelle'
     '-guncelle'        = 'guncelle'
     'güncelle-tam'     = 'guncelle-tam'
@@ -856,8 +874,11 @@ function global:prompt {
     $sBullet    = [char]0x2022 # •
 
     $loc = $ExecutionContext.SessionState.Path.CurrentLocation.Path
-    $displayPath = if ($loc.StartsWith($HOME, [System.StringComparison]::OrdinalIgnoreCase)) {
-        '~' + ($loc.Substring($HOME.Length) -replace '\\', '/')
+    $homeNorm = $HOME.TrimEnd('\')
+    $displayPath = if ($loc.Equals($homeNorm, [System.StringComparison]::OrdinalIgnoreCase)) {
+        '~'
+    } elseif ($loc.StartsWith($homeNorm + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        '~' + ($loc.Substring($homeNorm.Length) -replace '\\', '/')
     } else {
         $loc -replace '\\', '/'
     }
@@ -966,12 +987,15 @@ function global:reload-profile {
     $global:ArsenikProfileLoaded = $false
     $global:ArsenikUiLoaded = $false
     $global:ArsenikIsAdmin = $null
+    $global:ArsenikLastHistId = -1
+    $global:ArsenikFzfExe = $null
+    $script:ArsenikChromeExe = $null
     $script:ArsenikEzaChecked = $false
     $script:ArsenikBatChecked = $false
     $script:ArsenikFdChecked = $false
     if ($global:ArsenikLoadedSubsystems) { $global:ArsenikLoadedSubsystems.Clear() }
 
-    $profDir = Split-Path -Parent $PROFILE
+    $profDir = if ($global:ArsenikProfileRoot) { $global:ArsenikProfileRoot } else { Split-Path -Parent $PROFILE }
     $envSync = Join-Path $profDir 'profile.ps1'
     if ([System.IO.File]::Exists($envSync)) { . $envSync }
     if (Test-Path 'Function:\Sync-ArsenikUserEnv') { Sync-ArsenikUserEnv }

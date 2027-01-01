@@ -60,11 +60,20 @@ function global:Test-BinaryTrust {
         # 3. Bilinen Resmi Imzasiz CLI Araclari Icin Guvenli Dogrulama
         $leaf = Split-Path $resolvedPath -Leaf
         if ($leaf -ieq 'speedtest.exe') {
-            # Eger symlink ise hedefini cozumle
+            # Eger symlink ise hedefini cozumle (dizi ve goreli hedef guvenli)
             $targetPath = $resolvedPath
             try {
                 $item = Get-Item -LiteralPath $resolvedPath -ErrorAction SilentlyContinue
-                if ($item -and $item.Target) { $targetPath = [string]$item.Target }
+                if ($item -and $item.Target) {
+                    $rawTarget = [string](@($item.Target)[0])
+                    if (-not [string]::IsNullOrWhiteSpace($rawTarget)) {
+                        $targetPath = if ([System.IO.Path]::IsPathRooted($rawTarget)) {
+                            $rawTarget
+                        } else {
+                            [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Split-Path -Parent $resolvedPath), $rawTarget))
+                        }
+                    }
+                }
             } catch { $null = $_ }
 
             $trustedHashes = @(
@@ -72,13 +81,6 @@ function global:Test-BinaryTrust {
                 '2EAEAE1C0DDC5E5830E53F9FDB5437B1B1E383921E90E2D122F0EC2555EC2945', # v1.1.1 x64
                 'CF2886E2024ED53C8D40BF6BF167576DA6CA2DCB2C793A602B73489BF3F7EF81'  # v1.0.0 x64
             )
-            # WinGet Packages veya WinGet Links altindaki resmi Ookla kurulumu
-            $wingetPkgRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\Ookla.Speedtest.CLI_'
-            $wingetLink = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\speedtest.exe'
-            $isWingetOokla = [System.IO.Path]::GetFullPath($targetPath).StartsWith($wingetPkgRoot, [StringComparison]::OrdinalIgnoreCase) -or
-                             [System.IO.Path]::GetFullPath($resolvedPath).StartsWith($wingetPkgRoot, [StringComparison]::OrdinalIgnoreCase) -or
-                             [System.IO.Path]::GetFullPath($resolvedPath).Equals($wingetLink, [StringComparison]::OrdinalIgnoreCase)
-
             $currentHash = ''
             try {
                 $currentHash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToUpperInvariant()
@@ -86,7 +88,7 @@ function global:Test-BinaryTrust {
                 try { $currentHash = (Get-FileHash -LiteralPath $resolvedPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToUpperInvariant() } catch { $null = $_ }
             }
 
-            if ($isWingetOokla -or ($currentHash -and ($trustedHashes -contains $currentHash))) {
+            if ($currentHash -and ($trustedHashes -contains $currentHash)) {
                 return $true
             }
         }
@@ -756,6 +758,7 @@ function global:Get-ArsenikNetworkContext {
                         }
                         if (-not $ctx.IPv6Enabled -and $addr.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6 -and
                             -not $addr.IsIPv6LinkLocal -and -not $addr.IsIPv6Multicast -and -not [System.Net.IPAddress]::IsLoopback($addr) -and
+                            -not $ipText.StartsWith('fc', [StringComparison]::OrdinalIgnoreCase) -and -not $ipText.StartsWith('fd', [StringComparison]::OrdinalIgnoreCase) -and
                             -not $addr.Equals([System.Net.IPAddress]::IPv6Any) -and -not $addr.Equals([System.Net.IPAddress]::IPv6None)) {
                             $ctx.IPv6Address = $ipText
                             $ctx.IPv6Enabled = $true
@@ -861,7 +864,8 @@ function global:Get-ArsenikNetworkContext {
                         }
                     }
                 } else {
-                    $nsLines = @(& netstat.exe -ano 2>$null)
+                    $netstatExe = Join-Path $env:SystemRoot 'System32\netstat.exe'
+                    $nsLines = @(& $netstatExe -ano 2>$null)
                     foreach ($nl in $nsLines) {
                         $lineText = [string]$nl
                         $m = [regex]::Match($lineText, '^\s*UDP\s+(\[?::1?\]?|127\.0\.0\.1|0\.0\.0\.0):53\s+\S+\s+(\d+)\s*$', 'IgnoreCase, CultureInvariant')

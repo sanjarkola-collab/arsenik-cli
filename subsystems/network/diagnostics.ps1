@@ -44,7 +44,7 @@ function global:ports {
             $localAddr = [string]$conn.LocalAddress
             $pName = if ($procNameMap.ContainsKey($owningPid)) { $procNameMap[$owningPid] } else { 'Bilinmiyor' }
             $pPath = if ($procPathMap.ContainsKey($owningPid)) { $procPathMap[$owningPid] } else { '' }
-            $isLocal = ($localAddr -in @('127.0.0.1', '::1'))
+            $isLocal = ($localAddr -eq '::1' -or $localAddr.StartsWith('127.', [StringComparison]::Ordinal) -or $localAddr.StartsWith('::ffff:127.', [StringComparison]::OrdinalIgnoreCase))
             $scope = if ($isLocal) { 'Yerel (Localhost)' } else { 'TUM AG (Disa Acik)' }
             $listeners.Add([pscustomobject]@{
                 Proto    = 'TCP'
@@ -117,9 +117,15 @@ function global:killport {
         # yeniden baslatmaya ya da mavi ekrana goturebilirdi. (Yalniz Tab'a basildiginda okunur.)
         [Parameter(Mandatory = $true, Position = 0)]
         [ArgumentCompleter({ param($commandName, $parameterName, $wordToComplete) $null = $commandName, $parameterName; Get-KaanProfileListeningPort -WordToComplete $wordToComplete -CurrentSessionOnly })]
-        [int]$Port
+        [int]$Port,
+        [switch]$AllStates,
+        [switch]$Force
     )
-    $conns = @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)
+    $conns = if ($AllStates) {
+        @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)
+    } else {
+        @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    }
     if ($conns.Count -eq 0) {
         Write-Host "  Port $Port uzerinde dinleyen aktif surec bulunamadi." -ForegroundColor Green
         return
@@ -135,6 +141,9 @@ function global:killport {
         }
         $procObj = Get-Process -Id $procId -ErrorAction SilentlyContinue
         $procName = if ($null -ne $procObj) { [string]$procObj.ProcessName } else { 'Bilinmiyor' }
+        if (-not $Force -and $null -ne $procObj -and $procObj.SessionId -eq 0 -and -not $PSCmdlet.ShouldContinue("PID $procId ($procName) Session 0 icinde calisan bir sistem/servis surecidir. Sonlandirmak isteniyor mu?", 'Kritik Sistem Sureci Uyarisi')) {
+            continue
+        }
         if (-not $PSCmdlet.ShouldProcess("PID $procId ($procName) / Port $Port", 'Stop-Process')) {
             continue
         }

@@ -701,15 +701,16 @@ Describe 'Feature 12: R3-Bufferbloat-Fallback' -Tier 1 -Feature 'R3-Bufferbloat-
     It 'F12.3: Offline DNS resolution handles web exceptions with clear warning' {
         $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
-            # Call pingzero with invalid host
+            function global:Measure-KaanProfileLatency { throw 'simulated DNS failure' }
             try {
-                pingzero -HostName 'invalid_domain_that_does_not_exist_xyz.com'
+                pingzero -Count 1
                 Write-Output 'DNS_HANDLED'
             } catch {
                 Write-Output ('DNS_FAILED:' + $_.Exception.Message)
             }
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0
+        Assert-Match -Actual $result.StdOut -Pattern 'DNS_HANDLED|DNS_FAILED:'
     }
 
     It 'F12.4: Socket timeout returns safe default object with status indication' {
@@ -1222,17 +1223,17 @@ Describe 'Feature 22: Adversarial-Hardening' -Tier 1 -Feature 'Adversarial-Harde
         Assert-Match -Actual $result.StdOut -Pattern 'HOOK_CONFIGURED'
     }
 
-    It 'F22.3: Path traversal resistance in Invoke-ArsenikLazy' {
+    It 'F22.3: Path traversal resistance in Invoke-ArsenikLazy (including drive-relative colon)' {
         $result = Invoke-InCleanShell -Engine 'powershell' -ScriptBlock {
             . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
-            try {
-                Invoke-ArsenikLazy -Module '..\..\Windows\System32\calc' -Command 'calc'
-                Write-Output 'TRAVERSAL_PREVENTED'
-            } catch {
+            $out1 = @(Invoke-ArsenikLazy -Module '..\..\Windows\System32\calc' -Command 'calc' 2>&1) -join ' '
+            $out2 = @(Invoke-ArsenikLazy -Module 'C:evil' -Command 'evil' 2>&1) -join ' '
+            if (($out1 -match 'yol gecisi engellendi') -and ($out2 -match 'yol gecisi engellendi')) {
                 Write-Output 'TRAVERSAL_PREVENTED'
             }
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0
+        Assert-Match -Actual $result.StdOut -Pattern 'TRAVERSAL_PREVENTED'
     }
 
     It 'F22.4: Handling of non-existent drives and special characters in touch and ll' {
@@ -2226,7 +2227,7 @@ Describe 'Feature 29: Dual-Engine FastBench, History, Wire DoH & Section Balance
         Assert-Match -Actual $result.StdOut -Pattern 'SPARSE_OK:True'
     }
 
-    It 'F28.1: arsenik-eklenti validate detects valid, syntax-broken, and secret/iex plugins (human & -Json)' {
+    It 'F28.4: arsenik-eklenti validate detects valid, syntax-broken, and secret/iex plugins (human & -Json)' {
         $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
         $result = Invoke-InCleanShell -Engine $curEngine -ScriptBlock {
             Set-StrictMode -Version Latest

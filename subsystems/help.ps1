@@ -34,13 +34,18 @@ function global:yardim {
 
     Write-ArsenikBanner -Title 'ARSENIK CLI' -Subtitle 'yardim <sistem|ag|arac|git|hepsi>' -Accent 'Cyan' -Width 64
 
-    $kat = if ($Kategori) { $Kategori.ToLowerInvariant().Trim() } else { '' }
+    $katRaw = if ($Kategori) { $Kategori.Trim() } else { '' }
+    $kat = $katRaw.Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').ToLowerInvariant()
+    $kat = $kat.Replace('ç', 'c').Replace('ş', 's').Replace('ğ', 'g').Replace('ö', 'o').Replace('ü', 'u')
     $showAll = ($kat -in @('all', 'hepsi', 'full', 'tam'))
 
     $showSistem = $showAll -or [string]::IsNullOrWhiteSpace($kat) -or ($kat -in @('sistem', 'bakim', 'system'))
     $showAg     = $showAll -or [string]::IsNullOrWhiteSpace($kat) -or ($kat -in @('ag', 'baglanti', 'net', 'network'))
     $showArac   = $showAll -or [string]::IsNullOrWhiteSpace($kat) -or ($kat -in @('arac', 'pratik', 'tools', 'ai'))
     $showGit    = $showAll -or ($kat -in @('git'))
+    if (-not ($showSistem -or $showAg -or $showArac -or $showGit)) {
+        [void]$sb.AppendLine("`n  $($t.Amber)[!] Bilinmeyen kategori: '$Kategori'. Gecerli kategoriler: sistem, bakim, ag, baglanti, arac, pratik, git, hepsi$($t.Reset)")
+    }
 
     if ($showSistem) {
         [void]$sb.AppendLine("`n  $($t.Blue)$($t.Bold)SISTEM$($t.Reset)")

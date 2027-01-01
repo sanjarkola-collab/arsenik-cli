@@ -799,7 +799,8 @@ function global:guncelle {
             Write-Host "  [!] UYARI: Bazi guncellemeler basarisiz oldu ($failCount hata). Guvenlik geregi sistem kapatilmiyor." -ForegroundColor Red
         } else {
             Write-Host "  [GUNCELLE-KAPAT] Tum sistem guncellemeleri tamamlandi. Sistem 60s icinde kapatiliyor... (iptal: 'iptalkapat')" -ForegroundColor Green
-            shutdown.exe /s /t 60 /c "Guncelleme tamamlandi. Sistem guvenli sekilde kapatiliyor."
+            $shutdownExe = Join-Path $env:SystemRoot 'System32\shutdown.exe'
+            & $shutdownExe /s /t 60 /c "Guncelleme tamamlandi. Sistem guvenli sekilde kapatiliyor."
         }
     }
 
@@ -919,7 +920,7 @@ function global:wau {
 
     $taskName = "KaanUtil-Winget-AutoUpdate"
 
-    if ($Scan -or $Action -in @('scan', 'check')) {
+    if ($Scan -or $Action -eq 'scan') {
         Write-Host "  [*] Windows Update taranıyor (Microsoft.Update.Session)..." -ForegroundColor Cyan
         try {
             $session = New-Object -ComObject Microsoft.Update.Session -ErrorAction Stop
@@ -949,30 +950,49 @@ function global:wau {
 
     switch ($Action) {
         'enable' {
-            $logDir = "$env:ProgramData\KaanToolbox\Logs"
-            if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+            $isElev = if (Get-Command -Name 'Test-KaanProfileElevated' -CommandType Function -ErrorAction SilentlyContinue) {
+                [bool](Test-KaanProfileElevated -Quiet)
+            } else { $false }
+            if (-not $isElev) {
+                Write-Host "  [!] Zamanlanmis gorev kaydi icin Yonetici (Admin) yetkisi onerilir (Limited kipinde kaydediliyor)." -ForegroundColor Yellow
+            }
+            $logDir = Join-Path $env:LOCALAPPDATA 'KaanUtil\Logs'
+            if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
             $logFile = Join-Path $logDir "WingetAutoUpdate.log"
             $logFileEscaped = $logFile.Replace("'", "''")
             $profEscaped = (Join-Path (Get-KaanProfileRoot) 'Microsoft.PowerShell_profile.ps1').Replace("'", "''")
+            $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"Start-Transcript -Path '$logFileEscaped' -Append; . '$profEscaped'; guncelle -Auto -Silent; Stop-Transcript`""
-            $taskAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $cmdArgs
+            $taskAction = New-ScheduledTaskAction -Execute $psExe -Argument $cmdArgs
             $trigger = New-ScheduledTaskTrigger -Daily -At 12:00
-            $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+            $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
-            Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-            Write-Host "  [OK] Gunluk Winget otomatik guncelleme aktif edildi (Her gun 12:00)." -ForegroundColor Green
+            Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+            Write-Host "  [OK] Gunluk Winget otomatik guncelleme aktif edildi (Her gun 12:00, Limited yetki)." -ForegroundColor Green
         }
         'disable' {
-            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-            Write-Host "  [OK] Otomatik guncelleme gorevi kaldirildi." -ForegroundColor Green
+            $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($null -eq $existingTask) {
+                Write-Host "  [BILGI] Kaldirilacak aktif gorev bulunamadi ($taskName)." -ForegroundColor Yellow
+            } else {
+                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
+                Write-Host "  [OK] Otomatik guncelleme gorevi kaldirildi." -ForegroundColor Green
+            }
         }
         'run' {
-            Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            Write-Host "  [OK] Arka plan guncellemesi baslatildi." -ForegroundColor Green
+            $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            if ($null -eq $existingTask) {
+                Write-Host "  [!] Gorev bulunamadi ($taskName). Once 'wau enable' calistirin." -ForegroundColor Yellow
+            } else {
+                Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                Write-Host "  [OK] Arka plan guncellemesi baslatildi." -ForegroundColor Green
+            }
         }
         'log' {
-            $logFile = "$env:ProgramData\KaanToolbox\Logs\WingetAutoUpdate.log"
-            if (Test-Path $logFile) { Get-Content $logFile -Tail 30 } else { Write-Host "Henuz log kaydi yok." -ForegroundColor Yellow }
+            $logFile = Join-Path $env:LOCALAPPDATA 'KaanUtil\Logs\WingetAutoUpdate.log'
+            $legacyLog = "$env:ProgramData\KaanToolbox\Logs\WingetAutoUpdate.log"
+            $activeLog = if (Test-Path -LiteralPath $logFile) { $logFile } elseif (Test-Path -LiteralPath $legacyLog) { $legacyLog } else { $null }
+            if ($activeLog) { Get-Content -LiteralPath $activeLog -Tail 30 } else { Write-Host "Henuz log kaydi yok." -ForegroundColor Yellow }
         }
         default {
             $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue

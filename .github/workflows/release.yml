@@ -93,6 +93,18 @@ jobs:
         run: |
           & .\Tests\E2E\Run-E2ETests.ps1 -Tier 1,2,3 -Engine Both
 
+      - name: Run Cold Startup SLA Benchmark
+        shell: powershell
+        run: |
+          $results = @(& .\Tests\Benchmark_M1_ColdStartup.ps1 -Iterations 5 | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['SlaStatus'] })
+          if ($results.Count -lt 2) { throw "Benchmark did not return both PS 5.1 and PS 7+ results." }
+          foreach ($row in $results) {
+            if ($row.SlaStatus -ne 'PASS') {
+              Write-Host "::error::Cold startup SLA exceeded on $($row.Platform): Net=$($row.NetOverheadMs)ms InProc=$($row.AvgInProcMs)ms (target < $($row.TargetSlaMs)ms)"
+              exit 1
+            }
+          }
+
       - name: Build Reproducible Release Bundle & SHA-256 Checksums
         shell: pwsh
         run: |
@@ -121,16 +133,18 @@ jobs:
             }
           }
 
+          $fixedEpoch = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
           $zipPath = Join-Path $distDir 'arsenik-cli.zip'
           $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
           try {
             foreach ($kvp in $entries.GetEnumerator()) {
-              [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $zip,
-                $kvp.Value,
-                $kvp.Key,
-                [System.IO.Compression.CompressionLevel]::Optimal
-              )
+              $entry = $zip.CreateEntry($kvp.Key, [System.IO.Compression.CompressionLevel]::Optimal)
+              $entry.LastWriteTime = $fixedEpoch
+              $inStream = [System.IO.File]::OpenRead($kvp.Value)
+              try {
+                $outStream = $entry.Open()
+                try { $inStream.CopyTo($outStream) } finally { $outStream.Dispose() }
+              } finally { $inStream.Dispose() }
             }
           } finally {
             $zip.Dispose()
