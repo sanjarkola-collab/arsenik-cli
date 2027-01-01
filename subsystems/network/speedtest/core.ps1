@@ -1026,7 +1026,7 @@ function global:Get-ArsenikNetworkContext {
     $metaClient = $HttpClient
     $ownsClient = $false
     try {
-        if (-not $metaClient -and ('System.Net.Http.HttpClient' -as [type])) {
+        if (-not $metaClient) {
             $metaClient = New-ArsenikHttpClient -TimeoutSec 5 -PreferHttp2
             if ($metaClient) {
                 $metaClient.DefaultRequestHeaders.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')

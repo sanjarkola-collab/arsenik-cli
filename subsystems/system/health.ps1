@@ -249,14 +249,38 @@ function global:driverguncelle {
                             if (Get-Command -Name 'Test-FileCatalog' -ErrorAction SilentlyContinue) {
                                 try {
                                     $catRes = Test-FileCatalog -CatalogFilePath $catCandidate -Path $inf.DirectoryName -Detailed -ErrorAction Stop
+                                    $hasMismatch = ($null -ne $catRes.PSObject.Properties['HashMismatch'] -and $catRes.HashMismatch -and @($catRes.HashMismatch).Count -gt 0)
+                                    $hasUncatalogedCode = $false
+                                    $catNormMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                                    if ($catRes.CatalogItems -and $catRes.PathItems) {
+                                        foreach ($ckItem in $catRes.CatalogItems.Keys) {
+                                            $ckNorm = ([string]$ckItem).Replace('/', '\').TrimStart('\')
+                                            $catNormMap[$ckNorm] = [string]$catRes.CatalogItems[$ckItem]
+                                        }
+                                        $codeExtRx = [regex]::new('\.(sys|dll|exe|drv|ocx|cpl|scr|cat|msi|ps1|bat|cmd|vbs)$', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
+                                        foreach ($pkItem in $catRes.PathItems.Keys) {
+                                            $pkNorm = ([string]$pkItem).Replace('/', '\').TrimStart('\')
+                                            if ($catNormMap.ContainsKey($pkNorm)) {
+                                                if (-not [string]::Equals($catNormMap[$pkNorm], [string]$catRes.PathItems[$pkItem], [StringComparison]::OrdinalIgnoreCase)) {
+                                                    $hasMismatch = $true
+                                                    break
+                                                }
+                                            } elseif ($codeExtRx.IsMatch($pkNorm)) {
+                                                $hasUncatalogedCode = $true
+                                                break
+                                            }
+                                        }
+                                    }
                                     if ($catRes.Status -ne 'Valid') {
-                                        $hasMismatch = ($null -ne $catRes.PSObject.Properties['HashMismatch'] -and $catRes.HashMismatch -and @($catRes.HashMismatch).Count -gt 0)
                                         $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
                                         $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
-                                        if ($hasMismatch -or -not $ck -or -not $pk -or -not [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
+                                        if ($hasMismatch -or $hasUncatalogedCode -or -not $ck -or -not $pk -or -not [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
                                             $allCatsOk = $false
                                             break
                                         }
+                                    } elseif ($hasMismatch -or $hasUncatalogedCode) {
+                                        $allCatsOk = $false
+                                        break
                                     }
                                 } catch {
                                     $allCatsOk = $false
@@ -270,9 +294,30 @@ function global:driverguncelle {
                             try {
                                 $catRes = Test-FileCatalog -CatalogFilePath $catCandidate -Path $inf.DirectoryName -Detailed -ErrorAction Stop
                                 $hasMismatch = ($null -ne $catRes.PSObject.Properties['HashMismatch'] -and $catRes.HashMismatch -and @($catRes.HashMismatch).Count -gt 0)
+                                $hasUncatalogedCode = $false
+                                $catNormMap = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                                if ($catRes.CatalogItems -and $catRes.PathItems) {
+                                    foreach ($ckItem in $catRes.CatalogItems.Keys) {
+                                        $ckNorm = ([string]$ckItem).Replace('/', '\').TrimStart('\')
+                                        $catNormMap[$ckNorm] = [string]$catRes.CatalogItems[$ckItem]
+                                    }
+                                    $codeExtRx = [regex]::new('\.(sys|dll|exe|drv|ocx|cpl|scr|cat|msi|ps1|bat|cmd|vbs)$', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
+                                    foreach ($pkItem in $catRes.PathItems.Keys) {
+                                        $pkNorm = ([string]$pkItem).Replace('/', '\').TrimStart('\')
+                                        if ($catNormMap.ContainsKey($pkNorm)) {
+                                            if (-not [string]::Equals($catNormMap[$pkNorm], [string]$catRes.PathItems[$pkItem], [StringComparison]::OrdinalIgnoreCase)) {
+                                                $hasMismatch = $true
+                                                break
+                                            }
+                                        } elseif ($codeExtRx.IsMatch($pkNorm)) {
+                                            $hasUncatalogedCode = $true
+                                            break
+                                        }
+                                    }
+                                }
                                 $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
                                 $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
-                                if (-not $hasMismatch -and $ck -and $pk -and [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
+                                if (-not $hasMismatch -and -not $hasUncatalogedCode -and $ck -and $pk -and [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
                                     $infCovered = $true
                                     break
                                 }
@@ -981,9 +1026,20 @@ function global:durum {
 
     $localIp = '--'
     try {
-        $ipObj = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $null -ne $_ -and $_.IPAddress -ne '127.0.0.1' -and $_.PrefixOrigin -ne 'WellKnown' } |
-            Select-Object -First 1
+        $defRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+        $ipObjs = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object {
+                $null -ne $_ -and
+                $_.IPAddress -ne '127.0.0.1' -and
+                -not ([string]$_.IPAddress).StartsWith('169.254.', [StringComparison]::Ordinal) -and
+                $_.PrefixOrigin -ne 'WellKnown' -and
+                -not [regex]::IsMatch([string]$_.InterfaceAlias, 'Loopback|vEthernet|Hyper-V|WSL|Bluetooth|Teredo|isatap', 'IgnoreCase, CultureInvariant')
+            })
+        $ipObj = if ($defRoute) {
+            $ipObjs | Where-Object { $_.InterfaceIndex -eq $defRoute.InterfaceIndex } | Select-Object -First 1
+        } else { $null }
+        if (-not $ipObj) { $ipObj = $ipObjs | Select-Object -First 1 }
         if ($null -ne $ipObj -and $null -ne $ipObj.PSObject.Properties['IPAddress']) { $localIp = [string]$ipObj.IPAddress }
     } catch { $null = $_ }
 
@@ -1234,6 +1290,7 @@ function global:yukselt {
         return
     }
     $Komut = if (Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue) { $Komut } else { $normKomut }
+    $resolvedCmdObj = Get-Command -Name $Komut -CommandType Function -ErrorAction SilentlyContinue
 
     $literal = { param([string]$Value) "'" + $Value.Replace("'", "''") + "'" }
     $parts = New-Object 'System.Collections.Generic.List[string]'
@@ -1247,6 +1304,12 @@ function global:yukselt {
     $curPwd = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path
     if (-not [string]::IsNullOrWhiteSpace($curPwd)) { $parts.Add('Set-Location -LiteralPath ' + (& $literal $curPwd) + ';') }
     if ($root) { $parts.Add('$env:KAANUTIL_HOME = ' + (& $literal $root) + ';') }
+    if ($resolvedCmdObj -and $resolvedCmdObj.ScriptBlock -and -not [string]::IsNullOrWhiteSpace($resolvedCmdObj.ScriptBlock.File)) {
+        $cmdFile = [string]$resolvedCmdObj.ScriptBlock.File
+        if ($cmdFile -match '\\local\\[^\\]+\.ps1$' -and (Test-Path -LiteralPath $cmdFile -PathType Leaf)) {
+            $parts.Add('. ' + (& $literal $cmdFile) + ';')
+        }
+    }
     $parts.Add('& ' + (& $literal $Komut))
     $argArr = @($Argumanlar)
     for ($ai = 0; $ai -lt $argArr.Count; $ai++) {
@@ -1257,7 +1320,10 @@ function global:yukselt {
             continue
         }
         $argStr = [string]$argument
-        if ([string]::IsNullOrEmpty($argStr)) { continue }
+        if ($argStr.Length -eq 0) {
+            $parts.Add("''")
+            continue
+        }
         if ($argStr -cmatch '^-[A-Za-z][A-Za-z0-9_]*:(?:\$true|\$false|true|false)$') {
             $splitColon = $argStr -split ':', 2
             $bLit = if ($splitColon[1] -imatch 'true') { '$true' } else { '$false' }
@@ -1395,39 +1461,50 @@ function global:sistem-saglik {
 
     $deepChecks = $null
     if ($Deep) {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $dismExe = Join-Path $env:SystemRoot 'System32\dism.exe'
-        $winmgmtExe = Join-Path $env:SystemRoot 'System32\wbem\WinMgmt.exe'
-        $dismRaw = (& $dismExe /online /cleanup-image /checkhealth 2>&1 | Out-String)
-        $dismExit = $LASTEXITCODE
-        $dismRxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-        $dismMatch = ($dismRaw -split "\r?\n" | Where-Object { [regex]::IsMatch($_, 'corruption|bozulma|successfully|basariyla|no component store', $dismRxOpts) } | Select-Object -First 1)
-        $dismText = if ($dismExit -eq 740 -or [regex]::IsMatch($dismRaw, '740|elevated|yonetici|yönetici', $dismRxOpts)) {
-            'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
-        } elseif ($dismMatch) {
-            $dismMatch.Trim()
-        } elseif ($dismExit -eq 0) {
-            'Tamamlandi'
-        } else {
-            "Hata (kod: $dismExit)"
-        }
+        $hadPrevExit = Test-Path -LiteralPath 'Variable:global:LASTEXITCODE'
+        $prevExitCode = if ($hadPrevExit) { $global:LASTEXITCODE } else { $null }
+        $hadNativePref = Test-Path -LiteralPath 'Variable:PSNativeCommandUseErrorActionPreference'
+        $prevNativePref = if ($hadNativePref) { $PSNativeCommandUseErrorActionPreference } else { $null }
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $dismExe = Join-Path $env:SystemRoot 'System32\dism.exe'
+            $winmgmtExe = Join-Path $env:SystemRoot 'System32\wbem\WinMgmt.exe'
+            $global:LASTEXITCODE = -1
+            $dismRaw = (& $dismExe /online /cleanup-image /checkhealth 2>&1 | Out-String)
+            $dismExit = $LASTEXITCODE
+            $dismRxOpts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+            $dismMatch = ($dismRaw -split "\r?\n" | Where-Object { [regex]::IsMatch($_, 'corruption|bozulma|successfully|ba[sş]ar[iı]yla|no component store', $dismRxOpts) } | Select-Object -First 1)
+            $dismText = if ($dismExit -eq 740 -or [regex]::IsMatch($dismRaw, '740|elevated|yonetici|yönetici', $dismRxOpts)) {
+                'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
+            } elseif ($dismMatch) {
+                $dismMatch.Trim()
+            } elseif ($dismExit -eq 0) {
+                'Tamamlandi'
+            } else {
+                "Hata (kod: $dismExit)"
+            }
 
-        $wmiRaw = (& $winmgmtExe /verifyrepository 2>&1 | Out-String)
-        $wmiExit = $LASTEXITCODE
-        $wmiLine = ($wmiRaw -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
-        $wmiText = if ($wmiExit -eq 5 -or [regex]::IsMatch($wmiRaw, 'access is denied|erisim engellendi|erişim engellendi', $dismRxOpts)) {
-            'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
-        } elseif ($wmiLine) {
-            $wmiLine.Trim()
-        } elseif ($wmiExit -eq 0) {
-            'Tamamlandi'
-        } else {
-            "Hata (kod: $wmiExit)"
-        }
+            $global:LASTEXITCODE = -1
+            $wmiRaw = (& $winmgmtExe /verifyrepository 2>&1 | Out-String)
+            $wmiExit = $LASTEXITCODE
+            $wmiLine = ($wmiRaw -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+            $wmiText = if ($wmiExit -eq 5 -or [regex]::IsMatch($wmiRaw, 'access is denied|erisim engellendi|erişim engellendi', $dismRxOpts)) {
+                'Yonetici yetkisi gerekli (yukselt sistem-saglik -Deep)'
+            } elseif ($wmiLine) {
+                $wmiLine.Trim()
+            } elseif ($wmiExit -eq 0) {
+                'Tamamlandi'
+            } else {
+                "Hata (kod: $wmiExit)"
+            }
 
-        $deepChecks = [ordered]@{
-            DismCheckHealth = $dismText
-            WmiRepository   = $wmiText
+            $deepChecks = [ordered]@{
+                DismCheckHealth = $dismText
+                WmiRepository   = $wmiText
+            }
+        } finally {
+            if ($hadNativePref) { $PSNativeCommandUseErrorActionPreference = $prevNativePref } else { Remove-Variable -Name 'PSNativeCommandUseErrorActionPreference' -ErrorAction SilentlyContinue }
+            if ($hadPrevExit) { $global:LASTEXITCODE = $prevExitCode } else { Remove-Variable -Name 'LASTEXITCODE' -Scope Global -ErrorAction SilentlyContinue }
         }
     }
 

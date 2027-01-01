@@ -585,7 +585,21 @@ function global:sansur-tara {
                 Write-Host ("  {0,-18} : ERISILEBILIR (HTTP {1})" -f $ep.Name, $statusCode) -ForegroundColor Green
             }
         } catch {
-            if (-not $Json) {
+            $errResp = if ($_.Exception -and $_.Exception.PSObject.Properties['Response']) { $_.Exception.Response } else { $null }
+            $errCode = $null
+            if ($null -ne $errResp -and $null -ne $errResp.PSObject.Properties['StatusCode']) {
+                try { $errCode = [int]$errResp.StatusCode } catch { $errCode = $null }
+            }
+            if ($errResp -is [System.IDisposable]) {
+                try { $errResp.Dispose() } catch { $null = $_ }
+            }
+            if ($null -ne $errCode -and $errCode -ge 100 -and $errCode -lt 600) {
+                $statusCode = $errCode
+                $accessible = $true
+                if (-not $Json) {
+                    Write-Host ("  {0,-18} : ERISILEBILIR (HTTP {1})" -f $ep.Name, $statusCode) -ForegroundColor Green
+                }
+            } elseif (-not $Json) {
                 Write-Host ("  {0,-18} : ENGELLENMIS / ZAMAN ASIMI" -f $ep.Name) -ForegroundColor Yellow
             }
         } finally {

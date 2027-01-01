@@ -200,8 +200,9 @@ function global:ep {
 }
 
 # -- 5. Deferred Engine Event Hooks (Applies on first idle moment to eliminate startup lag)
+$global:ArsenikOnIdleJobName = $null
 if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
-    $null = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -SupportEvent -Action {
+    $idleJob = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -SupportEvent -Action {
         try {
             # Deferred Win32 Virtual Terminal Mode (ENABLE_VIRTUAL_TERMINAL_PROCESSING)
             if (-not $env:WT_SESSION -and $PSVersionTable.PSVersion.Major -le 5) {
@@ -384,6 +385,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
             Write-ArsenikTrace 'OnIdle' ('OnIdle setup failed: ' + $_.Exception.Message)
         }
     }
+    $global:ArsenikOnIdleJobName = if ($idleJob) { [string]$idleJob.Name } else { $null }
 }
 
 # -- 6. Subsystem Path Resolution (Dynamic Dual-Directory Support, Global Scope)
@@ -473,7 +475,7 @@ function global:Invoke-ArsenikLazy {
                     if ($MyInvocation.ExpectingInput) { $input | & $normCmd @args }
                     else { & $normCmd @args }
                 }.GetNewClosure()
-                Set-Item -Path ("Function:\global:" + $Command) -Value $aliasSb -Force -ErrorAction SilentlyContinue
+                Set-Item -Path ("Function:\global:" + $Command) -Value $aliasSb -Force -ErrorAction SilentlyContinue -WhatIf:$false
             }
         }
     }
@@ -487,7 +489,7 @@ function global:Invoke-ArsenikLazy {
     if (Test-ArsenikLazyStub $cmdInfo) {
         Write-ArsenikTrace 'LazyLoader' ("Recursion prevented: Subsystem '$Module' failed to define command '$Command'.")
         try {
-            Remove-Item -Path ("Function:\" + $Command) -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path ("Function:\" + $Command) -Force -ErrorAction SilentlyContinue -WhatIf:$false
         } catch { $null = $_ }
         Write-Error ("Komut alt sistemde tanimlanmamis (sonsuz dongu engellendi): '$Command' in '$Module'")
         return
@@ -564,8 +566,8 @@ function global:Invoke-ArsenikLazy {
                 $nextVal = $Arguments[$i + 1]
 
                 $meta = & $resolveParamMeta $paramCmd $rawName
-                $isCommonSwitch = ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonSwitchParams))
-                $isCommonValue  = ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonValueParams))
+                $isCommonSwitch = ($hasCmdletBinding -and ($null -ne ($global:ArsenikCommonSwitchParams | Where-Object { [string]::Equals($_, $rawName, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1)))
+                $isCommonValue  = ($hasCmdletBinding -and ($null -ne ($global:ArsenikCommonValueParams | Where-Object { [string]::Equals($_, $rawName, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1)))
 
                 $paramName = if ($meta) { $meta.Name } else { $rawName }
                 $isSwitch = if ($meta) {
@@ -612,11 +614,11 @@ function global:Invoke-ArsenikLazy {
                         $i += 2
                         continue
                     }
-                } elseif ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonSwitchParams)) {
+                } elseif ($hasCmdletBinding -and ($null -ne ($global:ArsenikCommonSwitchParams | Where-Object { [string]::Equals($_, $rawName, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1))) {
                     $splatNamed[$rawName] = $true
                     $i++
                     continue
-                } elseif ($hasCmdletBinding -and ($rawName -in $global:ArsenikCommonValueParams) -and ($i + 1) -lt $count) {
+                } elseif ($hasCmdletBinding -and ($null -ne ($global:ArsenikCommonValueParams | Where-Object { [string]::Equals($_, $rawName, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1)) -and ($i + 1) -lt $count) {
                     $splatNamed[$rawName] = $Arguments[$i + 1]
                     $i += 2
                     continue
@@ -1039,9 +1041,13 @@ $ExecutionContext.InvokeCommand.CommandNotFoundAction = {
 
 # -- 12. Profile Self-Reload Utility (Clean Event & Subsystem Reset)
 function global:reload-profile {
-    Get-EventSubscriber -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.SourceIdentifier -eq 'PowerShell.OnIdle' } |
-        Unregister-Event -Force -ErrorAction SilentlyContinue
+    $arsenikIdleName = Get-Variable -Name 'ArsenikOnIdleJobName' -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+    if (-not [string]::IsNullOrWhiteSpace($arsenikIdleName)) {
+        Get-EventSubscriber -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.SourceIdentifier -eq 'PowerShell.OnIdle' -and $_.Action -and [string]$_.Action.Name -eq $arsenikIdleName } |
+            Unregister-Event -Force -ErrorAction SilentlyContinue
+        $global:ArsenikOnIdleJobName = $null
+    }
 
     $global:ArsenikProfileLoaded = $false
     $global:ArsenikUiLoaded = $false
