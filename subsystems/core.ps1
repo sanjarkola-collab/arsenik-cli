@@ -310,7 +310,7 @@ function global:Import-KaanProfileFunction {
 
     # 2. Check if $Name matches a known Arsenik subsystem
     $knownSubsystems = @('core', 'system', 'network', 'tools', 'help', 'ui')
-    $nameLower = $Name.Trim().ToLowerInvariant()
+    $nameLower = $Name.Trim().Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').ToLowerInvariant()
     if ($knownSubsystems -contains $nameLower) {
         return (Import-KaanProfileFunction -Subsystem $nameLower)
     }
@@ -341,7 +341,7 @@ function global:Import-KaanProfileFunction {
     if ($subsystemMap.ContainsKey($nameLower)) {
         $targetSub = $subsystemMap[$nameLower]
         $null = Import-KaanProfileFunction -Subsystem $targetSub
-        if (Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue) {
+        if (Get-Command -Name $Name -CommandType Function, Alias -ErrorAction SilentlyContinue) {
             return $true
         }
     }
@@ -586,7 +586,14 @@ function global:grep {
             if ($null -ne $textPipe) { $textPipe.End() }
             if ($Path.Count -gt 0) {
                 if ($Recurse) {
-                    Get-ChildItem -Path $Path -Recurse -File -ErrorAction SilentlyContinue | Select-String @search
+                    $dirPaths = @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+                    $filePaths = @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+                    if ($dirPaths.Count -gt 0) {
+                        Get-ChildItem -LiteralPath $dirPaths -Recurse -File -ErrorAction SilentlyContinue | Select-String @search
+                    }
+                    if ($filePaths.Count -gt 0) {
+                        Select-String -LiteralPath $filePaths @search
+                    }
                 } else {
                     Select-String -Path $Path @search
                 }
@@ -594,6 +601,7 @@ function global:grep {
                 $objects | Out-String -Stream | Select-String @search
             }
         } finally {
+            if ($null -ne $textPipe -and $textPipe -is [System.IDisposable]) { $textPipe.Dispose() }
             [System.Threading.Thread]::CurrentThread.CurrentCulture = $previousCulture
         }
     }
@@ -740,9 +748,13 @@ function global:venv {
     param()
     $candidates = @('.\.venv\Scripts\Activate.ps1', '.\venv\Scripts\Activate.ps1', '.\env\Scripts\Activate.ps1')
     foreach ($p in $candidates) {
-        if (Test-Path -LiteralPath $p) {
-            Write-Host "  [OK] Aktif: $p" -ForegroundColor Green
-            . $p
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            try {
+                . $p
+                Write-Host "  [OK] Aktif: $p" -ForegroundColor Green
+            } catch {
+                Write-Warning ("Sanal ortam aktiflestirilemedi ($p): $($_.Exception.Message)")
+            }
             return
         }
     }
@@ -1002,6 +1014,8 @@ function global:git-ozet {
         return
     }
 
+    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+    $savedLastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
     $branch = ''
     try {
         $brLines = @(& $gitCmd.Source -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
@@ -1045,6 +1059,7 @@ function global:git-ozet {
     try {
         $recent = @(& $gitCmd.Source -C $repoRoot log --oneline -n 3 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
     } catch { $null = $_ }
+    if ($hadLastExit) { $global:LASTEXITCODE = $savedLastExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue }
 
     $payload = [ordered]@{
         InGitRepo     = $true
@@ -1097,7 +1112,7 @@ function global:zd {
     )
 
     $dbFile = if (-not [string]::IsNullOrWhiteSpace($StorePath)) {
-        $StorePath.Trim()
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StorePath.Trim())
     } else {
         $baseDir = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
         Join-Path $baseDir 'ArsenikCLI\dir-frecency.json'
@@ -1219,7 +1234,7 @@ function global:zd {
     }
 
     if (-not $target) {
-        if ([System.IO.Directory]::Exists($Query)) {
+        if (Test-Path -LiteralPath $Query -PathType Container) {
             $fullDirect = (Resolve-Path -LiteralPath $Query).ProviderPath
             Set-Location -LiteralPath $fullDirect
             if ($Json) { return ([ordered]@{ Jumped = $true; Path = $fullDirect; Query = $Query } | ConvertTo-Json -Depth 3) }
@@ -1268,7 +1283,7 @@ function global:dosya-hash {
     $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm $Algorithm -ErrorAction Stop).Hash.ToUpperInvariant()
     $expClean = ''
     if (-not [string]::IsNullOrWhiteSpace($Expected)) {
-        $stripped = ($Expected.Trim() -replace '^(?i)(?:sha(?:1|256|384|512)|md5)[:\s=]+', '') -replace '[\s:-]+', ''
+        $stripped = [regex]::Replace($Expected.Trim(), '^(?:sha-?(?:1|256|384|512)|md5)[:\s=]+', '', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)) -replace '[\s:-]+', ''
         if ($stripped -cmatch '^[0-9A-Fa-f]+$') {
             $expClean = $stripped.ToUpperInvariant()
         } else {
@@ -1284,7 +1299,7 @@ function global:dosya-hash {
             Algorithm = $Algorithm
             Hash      = $h
             SizeBytes = [int64]$fi.Length
-            Expected  = if ($expClean) { $expClean } else { $null }
+            Expected  = if (-not [string]::IsNullOrWhiteSpace($Expected)) { if ($expClean -eq '__INVALID__') { $Expected.Trim() } else { $expClean } } else { $null }
             Matched   = $matched
         } | ConvertTo-Json -Depth 3)
     }

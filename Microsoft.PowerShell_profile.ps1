@@ -79,7 +79,7 @@ function global:ll {
             & $script:ArsenikEzaExe --long --header --icons --git --group-directories-first @args .
         }
     } else {
-        if ($args.Count -gt 0) { Get-ChildItem @args } else { Get-ChildItem -LiteralPath $PWD.ProviderPath }
+        if ($args.Count -gt 0) { Get-ChildItem @args } else { Get-ChildItem -LiteralPath $PWD.Path }
     }
 }
 function global:la {
@@ -97,7 +97,7 @@ function global:la {
             & $script:ArsenikEzaExe --long --all --header --icons --git --group-directories-first @args .
         }
     } else {
-        if ($args.Count -gt 0) { Get-ChildItem -Force @args } else { Get-ChildItem -LiteralPath $PWD.ProviderPath -Force }
+        if ($args.Count -gt 0) { Get-ChildItem -Force @args } else { Get-ChildItem -LiteralPath $PWD.Path -Force }
     }
 }
 

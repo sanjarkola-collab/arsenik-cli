@@ -637,6 +637,8 @@ function global:Invoke-ArsenikOoklaEngine {
             $psi.UseShellExecute = $false
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
             $psi.CreateNoWindow = $true
             $rawOutput = @()
             $proc = [System.Diagnostics.Process]::Start($psi)
@@ -670,8 +672,10 @@ function global:Invoke-ArsenikOoklaEngine {
                 }
             }
             if ($parsed -and -not $parsed.PSObject.Properties['error'] -and $parsed.download -and [double]$parsed.download.bandwidth -gt 0) {
-                $ooklaLoadedDown = if ($parsed.download.latency -and $parsed.download.latency.iqm) { [math]::Round([double]$parsed.download.latency.iqm, 1) } else { $null }
-                $ooklaLoadedUp   = if ($parsed.upload.latency -and $parsed.upload.latency.iqm) { [math]::Round([double]$parsed.upload.latency.iqm, 1) } else { $null }
+                $dlLatProp = if ($parsed.download.PSObject.Properties['latency']) { $parsed.download.latency } else { $null }
+                $ulLatProp = if ($parsed.upload -and $parsed.upload.PSObject.Properties['latency']) { $parsed.upload.latency } else { $null }
+                $ooklaLoadedDown = if ($null -ne $dlLatProp -and $dlLatProp.PSObject.Properties['iqm'] -and $null -ne $dlLatProp.iqm) { [math]::Round([double]$dlLatProp.iqm, 1) } else { $null }
+                $ooklaLoadedUp   = if ($null -ne $ulLatProp -and $ulLatProp.PSObject.Properties['iqm'] -and $null -ne $ulLatProp.iqm) { [math]::Round([double]$ulLatProp.iqm, 1) } else { $null }
                 $ooklaPing       = [math]::Round([double]$parsed.ping.latency, 1)
                 $ooklaDeltaDown  = if ($null -ne $ooklaLoadedDown) { [math]::Max(0.0, [math]::Round($ooklaLoadedDown - $ooklaPing, 1)) } else { $null }
                 $ooklaDeltaUp    = if ($null -ne $ooklaLoadedUp) { [math]::Max(0.0, [math]::Round($ooklaLoadedUp - $ooklaPing, 1)) } else { $null }

@@ -639,7 +639,8 @@ function global:cliguncelle {
                         }
                     } catch { $null = $_ }
                 }
-                if ($cleanLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME') {
+                $rxCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+                if ([regex]::IsMatch($cleanLog, 'ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME', $rxCI)) {
                     $hasRegistryErr = $true
                 }
 
@@ -710,7 +711,8 @@ function global:cliguncelle {
                             return
                         }
 
-                        if ($Batch.Count -gt 1 -and ($bRes.TimedOut -or ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|EBUSY|EPERM|ENOTEMPTY|EACCES|ETARGET|ERESOLVE'))) {
+                        $rxCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+                        if ($Batch.Count -gt 1) {
                             $mid = [int][math]::Floor($Batch.Count / 2)
                             $left  = @($Batch[0..($mid - 1)])
                             $right = @($Batch[$mid..($Batch.Count - 1)])
@@ -721,9 +723,9 @@ function global:cliguncelle {
 
                         if ($Batch.Count -eq 1) {
                             $pkgOne = $Batch[0]
-                            if ((-not $bRes.TimedOut) -and ($bLog -match '(?i)ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|ETARGET')) {
+                            if ((-not $bRes.TimedOut) -and [regex]::IsMatch($bLog, 'ENOVERSIONS|E404|EUNSUPPORTEDPROTOCOL|EINVALIDTAGNAME|ETARGET', $rxCI)) {
                                 $npmState.Unresolvable++
-                            } elseif ((-not $bRes.TimedOut) -and ($bLog -match '(?i)EBUSY|EPERM|ENOTEMPTY|EACCES')) {
+                            } elseif ((-not $bRes.TimedOut) -and [regex]::IsMatch($bLog, 'EBUSY|EPERM|ENOTEMPTY|EACCES', $rxCI)) {
                                 $npmState.Locked++
                                 $npmState.LockedNames.Add($pkgOne)
                             } else {
@@ -1037,7 +1039,8 @@ function global:cliguncelle {
                 $failedTools = [System.Collections.Generic.List[string]]::new()
                 $upgradedCount = 0
 
-                if (-not $toolsOk -and ($cleanUpToolsLog -match '(?i)os error 32|being used by another process')) {
+                $rxCI = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+                if (-not $toolsOk -and [regex]::IsMatch($cleanUpToolsLog, 'os error 32|being used by another process', $rxCI)) {
                     $listProc = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('tool', 'list') -TimeoutSeconds 10
                     $cleanList = Remove-ArsenikAnsiAndSpinner -Text $listProc.Output
                     $toolNames = [System.Collections.Generic.List[string]]::new()
@@ -1051,13 +1054,13 @@ function global:cliguncelle {
                         $tLog = Remove-ArsenikAnsiAndSpinner -Text $tRes.CombinedLog
                         if ($tRes.ExitCode -eq 0) {
                             $upgradedCount++
-                        } elseif ((-not $tRes.TimedOut) -and ($tLog -match '(?i)os error 32|being used by another process')) {
+                        } elseif ((-not $tRes.TimedOut) -and [regex]::IsMatch($tLog, 'os error 32|being used by another process', $rxCI)) {
                             $lockedTools.Add($tn)
                         } else {
                             $failedTools.Add($tn)
                         }
                     }
-                    $toolsOk = ($failedTools.Count -eq 0)
+                    $toolsOk = ($listProc.ExitCode -eq 0 -and $toolNames.Count -gt 0 -and $failedTools.Count -eq 0)
                 }
 
                 $upSelf = Invoke-ArsenikCliProcess -FilePath $uvExe -ArgumentList @('self', 'update') -TimeoutSeconds 60
@@ -1275,10 +1278,10 @@ function global:cliguncelle {
         } else {
             try {
                 if (Get-Command Update-PSResource -ErrorAction SilentlyContinue) {
-                    Update-PSResource -ErrorAction Stop
+                    Update-PSResource -AcceptLicense -Confirm:$false -ErrorAction Stop
                     $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Basarili'; Action = 'Update-PSResource'; Diagnostic = 'Basarili' })
                 } elseif (Get-Command Update-Module -ErrorAction SilentlyContinue) {
-                    Update-Module -ErrorAction Stop
+                    Update-Module -Confirm:$false -ErrorAction Stop
                     $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Basarili'; Action = 'Update-Module'; Diagnostic = 'Basarili' })
                 } else {
                     $cliResults.Add([PSCustomObject]@{ Tool = 'psmodules'; Status = 'Atlandi'; Action = 'PSResourceGet/PowerShellGet yok'; Diagnostic = 'Tool Not Found' })
@@ -1338,6 +1341,7 @@ function global:cliguncelle {
 function global:cli-guncelle {
     [CmdletBinding(SupportsShouldProcess = $true)]
     [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification = 'Public Turkish CLI command name.')]
+    [System.Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '', Justification = 'Wrapper forwards ShouldProcess parameters directly to cliguncelle.')]
     param(
         [switch]$DryRun,
         [switch]$Silent,
@@ -1348,8 +1352,6 @@ function global:cli-guncelle {
         [string[]]$Exclude = @(),
         [switch]$Json
     )
-    if ($PSBoundParameters.ContainsKey('WhatIf') -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess('CLI Araclari', 'cli-guncelle')) {
-        cliguncelle @PSBoundParameters
-    }
+    cliguncelle @PSBoundParameters
 }
 

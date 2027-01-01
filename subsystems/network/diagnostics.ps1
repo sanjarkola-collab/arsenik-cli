@@ -141,10 +141,10 @@ function global:killport {
         }
         $procObj = Get-Process -Id $procId -ErrorAction SilentlyContinue
         $procName = if ($null -ne $procObj) { [string]$procObj.ProcessName } else { 'Bilinmiyor' }
-        if (-not $Force -and $null -ne $procObj -and $procObj.SessionId -eq 0 -and -not $PSCmdlet.ShouldContinue("PID $procId ($procName) Session 0 icinde calisan bir sistem/servis surecidir. Sonlandirmak isteniyor mu?", 'Kritik Sistem Sureci Uyarisi')) {
+        if (-not $PSCmdlet.ShouldProcess("PID $procId ($procName) / Port $Port", 'Stop-Process')) {
             continue
         }
-        if (-not $PSCmdlet.ShouldProcess("PID $procId ($procName) / Port $Port", 'Stop-Process')) {
+        if (-not $Force -and $null -ne $procObj -and $procObj.SessionId -eq 0 -and -not $PSCmdlet.ShouldContinue("PID $procId ($procName) Session 0 icinde calisan bir sistem/servis surecidir. Sonlandirmak isteniyor mu?", 'Kritik Sistem Sureci Uyarisi')) {
             continue
         }
         try {
@@ -532,7 +532,8 @@ function global:sansur-tara {
     )
     $endpoints = [System.Collections.Generic.List[object]]::new()
     if (Get-KaanUtilRoot) {
-        if (Import-KaanProfileFunction -Name 'Test-KaanCensorshipStatus') {
+        $null = Import-KaanProfileFunction -Name 'Invoke-KaanCensorshipScan'
+        if (Get-Command -Name 'Test-KaanCensorshipStatus' -ErrorAction SilentlyContinue) {
             if (-not $Json) {
                 Write-Host "  [DPI] Filtrelenen uclara baglanti test ediliyor..." -ForegroundColor Cyan
             }
@@ -561,15 +562,6 @@ function global:sansur-tara {
                 Endpoints    = @($endpoints)
             } | ConvertTo-Json -Depth 5)
         }
-        if ($Json) {
-            return ([ordered]@{
-                TimestampUtc = [DateTime]::UtcNow.ToString('o')
-                TotalCount   = 0
-                BlockedCount = 0
-                Endpoints    = @()
-            } | ConvertTo-Json -Depth 5)
-        }
-        return
     }
     if (-not $Json) {
         Write-Host "  [DPI] Temel erisim testi yapiliyor (Discord, Roblox, ECH)..." -ForegroundColor Cyan
@@ -618,7 +610,7 @@ function global:dpi-tara { sansur-tara @args }
 function global:dpi-baslat {
     [CmdletBinding()]
     param(
-        [ValidateSet('TurkTelekom', 'TurkNet', 'TurkNetTtl4', 'Superonline', 'SuperonlineAlt2', 'SuperonlineAlt4', 'Vodafone',
+        [ValidateSet('TurkTelekom', 'TurkNet', 'TurkNetTtl4', 'Superonline', 'SuperonlineAlt1', 'SuperonlineAlt2', 'SuperonlineAlt4', 'Vodafone',
             'Millenicom', 'Kablonet', 'TurkiyeGenel', 'Aggressive', 'Minimal', 'Auto-Select')]
         [Alias('Profile')]
         [string]$DpiProfile = 'TurkiyeGenel',
@@ -634,8 +626,13 @@ function global:dpi-durdur {
     [CmdletBinding()]
     param([switch]$DryRun)
     $forwarded = @(if ($DryRun) { '-DryRun' })
-    if ((Test-KaanProfileElevated -Command 'dpi-durdur' -Arguments $forwarded) -and (Import-KaanProfileFunction -Name 'Remove-KaanGoodbyeDpi')) {
-        Remove-KaanGoodbyeDpi -DryRun:$DryRun
+    if (Test-KaanProfileElevated -Command 'dpi-durdur' -Arguments $forwarded) {
+        if (Import-KaanProfileFunction -Name 'Remove-KaanGoodbyeDpi') {
+            Remove-KaanGoodbyeDpi -DryRun:$DryRun
+        }
+        if ((Get-Service -Name 'ZapretDPI_KaanSuite' -ErrorAction SilentlyContinue) -and (Import-KaanProfileFunction -Name 'Remove-KaanZapretDpi')) {
+            Remove-KaanZapretDpi -KeepBinaries -DryRun:$DryRun
+        }
     }
 }
 
