@@ -484,7 +484,9 @@ function global:guncelle {
     } else {
         Write-Host ("`n  {0} {1} guncellenebilir paket bulundu:`n" -f (Format-ArsenikBadge -Text 'BULUNDU' -Level 'Info'), $packages.Count)
         Write-Host ("  {0}{1,-3} {2,-28} {3,-30} {4,-24} {5}{6}" -f $t.Amber, '#', 'Paket Adi', 'Paket ID', 'Surum (Mevcut -> Yeni)', 'Durum / Yetki', $t.Reset)
-        Write-Host ("  {0}{1}{2}" -f $t.Muted, (([string]$global:ArsenikGlyphs.H) * 98), $t.Reset)
+        $wgGlyphs = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+        $wgRule = if ($wgGlyphs -and $wgGlyphs.H) { [string]$wgGlyphs.H } else { '-' }
+        Write-Host ("  {0}{1}{2}" -f $t.Muted, ($wgRule * 98), $t.Reset)
 
         foreach ($p in $packages) {
             if ($p.RequiresAdmin) { $hasAdminPackage = $true }
@@ -570,6 +572,8 @@ function global:guncelle {
                 if ($Force) { $upArgs += '-Force' }
                 if ($Silent) { $upArgs += '-Silent' }
                 if ($Kapat) { $upArgs += '-Kapat' }
+                if ($SkipModules) { $upArgs += '-SkipModules' }
+                if ($SkipGitSync) { $upArgs += '-SkipGitSync' }
                 if ($PSBoundParameters.ContainsKey('TimeoutSeconds')) { $upArgs += @('-TimeoutSeconds', [string]$TimeoutSeconds) }
                 if ($exClean.Count -gt 0) {
                     $upArgs += @('-Exclude', ($exClean -join ','))
@@ -757,7 +761,9 @@ function global:guncelle {
 
         Write-ArsenikBanner -Title 'ARSENIK 4-TIER EKOSISTEM GUNCELLEME RAPORU' -Accent 'Cyan' -Width 92
         Write-Host ("   {0,-17} {1,-22} {2,-13} {3,-24} {4}" -f 'Tier', 'Bilesen / Arac', 'Durum', 'Islem / Ayrinti', 'Teshis / Not') -ForegroundColor Gray
-        Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 94)) -ForegroundColor DarkGray
+        $wgGlyphs2 = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+        $wgRule2 = if ($wgGlyphs2 -and $wgGlyphs2.H) { [string]$wgGlyphs2.H } else { '-' }
+        Write-Host ("  {0}" -f ($wgRule2 * 94)) -ForegroundColor DarkGray
         foreach ($item in $executiveReport) {
             $lvl = switch -Wildcard ($item.Status) {
                 'Basarili'       { 'OK' }
@@ -974,10 +980,11 @@ function global:wau {
             }
         } catch {
             Write-Host ("  [!] Windows Update COM API erisimi basarisiz oldu: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
-            if (Get-Command 'usoclient.exe' -ErrorAction SilentlyContinue) {
+            $usoExe = Join-Path $env:SystemRoot 'System32\usoclient.exe'
+            if (Test-Path -LiteralPath $usoExe -PathType Leaf) {
                 try {
                     Write-Host "  [*] usoclient ile arka plan taramasi tetikleniyor..." -ForegroundColor DarkCyan
-                    Start-Process -FilePath 'usoclient.exe' -ArgumentList 'StartInteractiveScan' -NoNewWindow -Wait -ErrorAction SilentlyContinue
+                    Start-Process -FilePath $usoExe -ArgumentList 'StartInteractiveScan' -NoNewWindow -Wait -ErrorAction SilentlyContinue
                 } catch { $null = $_ }
             }
         }
@@ -998,7 +1005,9 @@ function global:wau {
             $logFileEscaped = $logFile.Replace("'", "''")
             $profEscaped = (Join-Path (Get-KaanProfileRoot) 'Microsoft.PowerShell_profile.ps1').Replace("'", "''")
             $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"Start-Transcript -Path '$logFileEscaped' -Append; . '$profEscaped'; guncelle -Auto -Silent; Stop-Transcript`""
+            $innerCmd = "Start-Transcript -Path '$logFileEscaped' -Append; . '$profEscaped'; guncelle -Auto -Silent; Stop-Transcript"
+            $encodedCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($innerCmd))
+            $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encodedCmd"
             $taskAction = New-ScheduledTaskAction -Execute $psExe -Argument $cmdArgs
             $trigger = New-ScheduledTaskTrigger -Daily -At 12:00
             $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited

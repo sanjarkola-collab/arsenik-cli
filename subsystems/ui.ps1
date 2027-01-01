@@ -109,6 +109,10 @@ function global:Write-ArsenikBanner {
     )
     $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $g = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    $tBold = if ($t) { $t.Bold } else { '' }
+    $tReset = if ($t) { $t.Reset } else { '' }
+    $tMuted = if ($t) { $t.Muted } else { '' }
+    $gH = if ($g -and $g.H) { [string]$g.H } else { '-' }
     $cAcc = Get-ArsenikColor -Name $Accent
     $maxConsoleWidth = 120
     try {
@@ -117,14 +121,14 @@ function global:Write-ArsenikBanner {
         }
     } catch { $null = $_ }
     $effectiveWidth = if ($PSBoundParameters.ContainsKey('Width')) { [math]::Min($Width, $maxConsoleWidth) } else { [math]::Min(64, $maxConsoleWidth) }
-    $rule = ([string]$g.H) * [math]::Max(40, $effectiveWidth)
+    $rule = $gH * [math]::Max(40, $effectiveWidth)
 
     Write-Host ''
-    Write-Host ("  {0}{1}{2}{3}" -f $cAcc, $t.Bold, $Title, $t.Reset)
+    Write-Host ("  {0}{1}{2}{3}" -f $cAcc, $tBold, $Title, $tReset)
     if (-not [string]::IsNullOrWhiteSpace($Subtitle)) {
-        Write-Host ("  {0}{1}{2}" -f $t.Muted, $Subtitle, $t.Reset)
+        Write-Host ("  {0}{1}{2}" -f $tMuted, $Subtitle, $tReset)
     }
-    Write-Host ("  {0}{1}{2}" -f $t.Muted, $rule, $t.Reset)
+    Write-Host ("  {0}{1}{2}" -f $tMuted, $rule, $tReset)
 }
 
 function global:Write-ArsenikSection {
@@ -135,8 +139,10 @@ function global:Write-ArsenikSection {
         [string]$Accent = 'Blue'
     )
     $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    $tBold = if ($t) { $t.Bold } else { '' }
+    $tReset = if ($t) { $t.Reset } else { '' }
     $cAcc = Get-ArsenikColor -Name $Accent
-    Write-Host ("`n  {0}{1}{2}{3}" -f $cAcc, $t.Bold, $Title, $t.Reset)
+    Write-Host ("`n  {0}{1}{2}{3}" -f $cAcc, $tBold, $Title, $tReset)
 }
 
 function global:Write-ArsenikSectionEnd {
@@ -158,10 +164,12 @@ function global:Write-ArsenikKV {
         [string]$Accent = 'Cyan'
     )
     $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    $tReset = if ($t) { $t.Reset } else { '' }
+    $tMuted = if ($t) { $t.Muted } else { '' }
     $cVal = Get-ArsenikColor -Name $ValueColor
-    $cKey = if ($PSBoundParameters.ContainsKey('Accent')) { Get-ArsenikColor -Name $Accent } else { $t.Muted }
+    $cKey = if ($PSBoundParameters.ContainsKey('Accent')) { Get-ArsenikColor -Name $Accent } else { $tMuted }
     $fmt = "  {0}{1,-$KeyWidth}{2}  {3}{4}{2}"
-    Write-Host ($fmt -f $cKey, $Key, $t.Reset, $cVal, $Value)
+    Write-Host ($fmt -f $cKey, $Key, $tReset, $cVal, $Value)
 }
 
 function global:Format-ArsenikBar {
@@ -175,25 +183,37 @@ function global:Format-ArsenikBar {
     )
     $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
     $g = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
-    $clamped = [math]::Max(0.0, [math]::Min(100.0, $Percent))
+    $safePct = if ([double]::IsNaN($Percent) -or [double]::IsInfinity($Percent)) {
+        if ([double]::IsPositiveInfinity($Percent)) { 100.0 } else { 0.0 }
+    } else {
+        $Percent
+    }
+    $clamped = [math]::Max(0.0, [math]::Min(100.0, $safePct))
     $filled = [int][math]::Round(($clamped / 100.0) * $Width)
     if ($filled -gt $Width) { $filled = $Width }
     $empty = $Width - $filled
 
-    $barColor = if ($clamped -lt 65.0) {
+    $barColor = if (-not $t) {
+        ''
+    } elseif ($clamped -lt 65.0) {
         $t.Green
     } elseif ($clamped -le 85.0) {
         $t.Amber
     } else {
         $t.Red
     }
+    $tMuted = if ($t) { $t.Muted } else { '' }
+    $tReset = if ($t) { $t.Reset } else { '' }
+    $tText = if ($t) { $t.Text } else { '' }
+    $gFill = if ($g -and $g.Fill) { [string]$g.Fill } else { '#' }
+    $gEmpty = if ($g -and $g.Empty) { [string]$g.Empty } else { '-' }
 
-    $fillStr = if ($filled -gt 0) { ([string]$g.Fill) * $filled } else { '' }
-    $emptyStr = if ($empty -gt 0) { ([string]$g.Empty) * $empty } else { '' }
-    $bar = "{0}{1}{2}{3}{4}" -f $barColor, $fillStr, $t.Muted, $emptyStr, $t.Reset
+    $fillStr = if ($filled -gt 0) { $gFill * $filled } else { '' }
+    $emptyStr = if ($empty -gt 0) { $gEmpty * $empty } else { '' }
+    $bar = "{0}{1}{2}{3}{4}" -f $barColor, $fillStr, $tMuted, $emptyStr, $tReset
 
     if ($ShowPercent) {
-        return ("{0} {1}{2,3:N0}%{3}" -f $bar, $t.Text, $clamped, $t.Reset)
+        return ("{0} {1}{2,3:N0}%{3}" -f $bar, $tText, $clamped, $tReset)
     }
     return $bar
 }
@@ -208,16 +228,20 @@ function global:Format-ArsenikBadge {
         [string]$Level = 'Info'
     )
     $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
-    $color = switch ($Level) {
-        'OK'   { $t.Green }
-        'Warn' { $t.Amber }
-        'Err'  { $t.Red }
-        'Info' { $t.Cyan }
-        'Skip' { $t.Muted }
-        'Sim'  { $t.Purple }
-        default { $t.Text }
+    $color = if (-not $t) { '' } else {
+        switch ($Level) {
+            'OK'   { $t.Green }
+            'Warn' { $t.Amber }
+            'Err'  { $t.Red }
+            'Info' { $t.Cyan }
+            'Skip' { $t.Muted }
+            'Sim'  { $t.Purple }
+            default { $t.Text }
+        }
     }
-    return ("{0}{1}[{2}]{3}" -f $color, $t.Bold, $Text, $t.Reset)
+    $tBold = if ($t) { $t.Bold } else { '' }
+    $tReset = if ($t) { $t.Reset } else { '' }
+    return ("{0}{1}[{2}]{3}" -f $color, $tBold, $Text, $tReset)
 }
 
 function global:Format-ArsenikSparkline {
@@ -232,12 +256,18 @@ function global:Format-ArsenikSparkline {
         [char]0x2581, [char]0x2582, [char]0x2583, [char]0x2584,
         [char]0x2585, [char]0x2586, [char]0x2587, [char]0x2588
     )
-    $min = ($Values | Measure-Object -Minimum).Minimum
-    $max = ($Values | Measure-Object -Maximum).Maximum
+    $finite = @($Values | Where-Object { -not [double]::IsNaN($_) -and -not [double]::IsInfinity($_) })
+    if ($finite.Count -eq 0) { return ([string]$blocks[0] * $Values.Count) }
+    $min = ($finite | Measure-Object -Minimum).Minimum
+    $max = ($finite | Measure-Object -Maximum).Maximum
     $span = $max - $min
     $sb = [System.Text.StringBuilder]::new($Values.Count)
     foreach ($v in $Values) {
-        if ($span -le 0.0001) {
+        if ([double]::IsNaN($v) -or [double]::IsNegativeInfinity($v)) {
+            [void]$sb.Append($blocks[0])
+        } elseif ([double]::IsPositiveInfinity($v)) {
+            [void]$sb.Append($blocks[7])
+        } elseif ($span -le 0.0001) {
             [void]$sb.Append($blocks[3])
         } else {
             $idx = [int][math]::Floor((($v - $min) / $span) * 7.0)

@@ -242,7 +242,11 @@ function global:hiz-capraz {
                 LastComparison = $cmpObj
             }
             if (-not [string]::IsNullOrWhiteSpace($ExportPath) -and -not ($ExportFormat -eq 'Csv' -or $ExportPath.ToLowerInvariant().EndsWith('.csv'))) {
-                $null = Export-ArsenikSpeedReport -Report $histOut -Path $ExportPath -Format $ExportFormat
+                try {
+                    $null = Export-ArsenikSpeedReport -Report $histOut -Path $ExportPath -Format $ExportFormat
+                } catch {
+                    Write-Warning "Rapor disa aktarilamadi ($ExportPath): $($_.Exception.Message)"
+                }
             }
             if ($Json) { return ($histOut | ConvertTo-Json -Depth 8) }
             $useHistUi = [bool](Get-Command -Name 'Write-ArsenikSection' -CommandType Function -ErrorAction SilentlyContinue)
@@ -673,7 +677,9 @@ function global:hiz-capraz {
         Write-ArsenikBanner -Title "5'LI CAPRAZ DOGRULAMA AG KALITESI VE PERFORMANS TABLOSU" -Accent 'Cyan' -Width 88
         $rowFmt = "  {0,-23} {1,-10} {2,-10} {3,-14} {4,-16} {5}"
         Write-Host ("{0}{1}{2}" -f $t.Muted, ($rowFmt -f 'BENCHMARK MOTORU', 'PING', 'JITTER', 'INDIRME', 'YUKLEME / NOT', 'ORAN'), $t.Reset)
-        Write-Host ("{0}  {1}{2}" -f $t.Muted, (([string]$global:ArsenikGlyphs.H) * 88), $t.Reset)
+        $prGlyphs = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+        $prRule = if ($prGlyphs -and $prGlyphs.H) { [string]$prGlyphs.H } else { '-' }
+        Write-Host ("{0}  {1}{2}" -f $t.Muted, ($prRule * 88), $t.Reset)
 
         $cell = { param($Value, [string]$Format) if ($null -eq $Value -or "$Value" -eq '') { '--' } else { $Format -f $Value } }
 
@@ -764,7 +770,7 @@ function global:hiz-capraz {
         $okDispGrade = if ($okOfficialGradeVal) { $okOfficialGradeVal } else { $okGradeVal }
         if ($ooklaResult -and $okDispGrade) {
             $okStrictNote = if ($okGradeVal -and $okGradeVal -ne $okDispGrade) { " | Siki esik: $okGradeVal" } else { '' }
-            $okQueueNote = if ((($ooklaResult.DeltaDown -ge 1000) -or ($ooklaResult.DeltaUp -ge 1000)) -and $waveformResult -and ($waveformResult.DeltaDown -lt 200) -and ($waveformResult.DeltaUp -lt 200)) { ' (Coklu-akis TCP kuyruk doyumu)' } else { '' }
+            $okQueueNote = if ((($ooklaResult.DeltaDown -ge 1000) -or ($ooklaResult.DeltaUp -ge 1000)) -and $waveformResult -and ($null -ne $waveformResult.DeltaDown -and $waveformResult.DeltaDown -lt 200) -and ($null -ne $waveformResult.DeltaUp -and $waveformResult.DeltaUp -lt 200)) { ' (Coklu-akis TCP kuyruk doyumu)' } else { '' }
             Write-ArsenikKV -Key 'Bufferbloat (Ookla)' -KeyWidth 20 -Value ("[ {0} ] - Indirme: +{1} ms, Yukleme: +{2} ms{3}{4}" -f $okDispGrade, $ooklaResult.DeltaDown, $ooklaResult.DeltaUp, $okStrictNote, $okQueueNote) -ValueColor 'Amber'
         }
         if ($netCtx -and $netCtx.Medium -eq 'Wi-Fi' -and (($pingResult -and $pingResult.GatewayJitterMs -gt 3) -or ($wfDispGrade -in @('C','D','F')))) {
@@ -844,7 +850,7 @@ function global:hiz-capraz {
         Get-ArsenikSpeedProfileVerdict -SpeedProfile $SpeedProfile -Waveform $waveformResult -Ookla $ooklaResult -Cloudflare $cfResult -LibreSpeed $libreResult -FastCom $fastResult -PingZero $pingResult -ConsensusDl $consensusDl -ConsensusUl $consensusUl
     } else { $null }
 
-    if ($null -ne $profileEval -and -not $runAll -and -not $Quick) {
+    if ($null -ne $profileEval -and -not $Quick -and -not $Json) {
         Write-ArsenikSection -Title ("PROFIL DEGERLENDIRME ({0})" -f $SpeedProfile) -Accent 'Purple'
         $pLvl = switch ($profileEval.Status) { 'PASS' { 'OK' } 'WARN' { 'Warn' } 'FAIL' { 'Err' } default { 'Info' } }
         Write-ArsenikKV -Key 'Durum / Skor' -Value ("{0} ({1}/100)" -f (Format-ArsenikBadge -Text $profileEval.Status -Level $pLvl), $profileEval.Score) -ValueColor 'Text'
@@ -996,8 +1002,10 @@ function global:waveform {
         return
     }
     $result = ConvertTo-KaanProfileWaveformResult -Speed $speed
-    Write-KaanProfileBufferbloatReport -Result $result -Detailed
-    Write-Host ''
+    if (-not $Quiet) {
+        Write-KaanProfileBufferbloatReport -Result $result -Detailed
+        Write-Host ''
+    }
 
     if ($Json) {
         $bloatSrc = if ($result.PSObject.Properties['BloatSource']) { $result.BloatSource } else { $null }
@@ -1123,12 +1131,25 @@ function global:speedtest {
                     if (-not $Json) {
                         Write-Host "  [!] Speedtest $TimeoutSeconds saniye icinde yanit vermedi (zaman asimi), sonlandiriliyor..." -ForegroundColor Yellow
                     }
-                    try { $proc.Kill() } catch { $null = $_ }
+                    try {
+                        $tkExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                        & $tkExe /T /F /PID $proc.Id 2>$null | Out-Null
+                    } catch { $null = $_ }
+                    try { if (-not $proc.HasExited) { $proc.Kill() } } catch { $null = $_ }
+                    if ($stdOutTask) { $null = try { if ($stdOutTask.Wait(400)) { $stdOutTask.Result } else { '' } } catch { '' } }
+                    if ($stdErrTask) { $null = try { if ($stdErrTask.Wait(400)) { $stdErrTask.Result } else { '' } } catch { '' } }
                 } else {
-                    if ($stdErrTask) { $null = $stdErrTask.GetAwaiter().GetResult() }
-                    $executed = ($proc.ExitCode -eq 0)
-                    if ($executed -and $Json -and $stdOutTask) {
-                        return $stdOutTask.GetAwaiter().GetResult().Trim()
+                    if ($stdErrTask) { $null = try { $stdErrTask.GetAwaiter().GetResult() } catch { '' } }
+                    if ($proc.ExitCode -eq 0) {
+                        if ($Json -and $stdOutTask) {
+                            $stJsonOut = (try { $stdOutTask.GetAwaiter().GetResult() } catch { '' }).Trim()
+                            if (-not [string]::IsNullOrWhiteSpace($stJsonOut)) {
+                                $executed = $true
+                                return $stJsonOut
+                            }
+                        } else {
+                            $executed = $true
+                        }
                     }
                 }
             }

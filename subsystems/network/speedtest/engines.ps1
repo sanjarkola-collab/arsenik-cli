@@ -100,9 +100,19 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         [math]::Round(($diffs | Measure-Object -Average).Average, 1)
     }
 
-    $client = & $newClient -UseHttp2:$false
-    $latencyClient = & $newClient -UseHttp2:$false -TimeoutSec 10
-    $probeClient = & $newClient -UseHttp2:$true
+    $client = $null
+    $latencyClient = $null
+    $probeClient = $null
+    try {
+        $client = & $newClient -UseHttp2:$false
+        $latencyClient = & $newClient -UseHttp2:$false -TimeoutSec 10
+        $probeClient = & $newClient -UseHttp2:$true
+    } catch {
+        if ($client) { $client.Dispose() }
+        if ($latencyClient) { $latencyClient.Dispose() }
+        if ($probeClient) { $probeClient.Dispose() }
+        throw
+    }
     $buffer = [byte[]]::new(262144)
     $payload = $null
     $result = [ordered]@{
@@ -662,11 +672,17 @@ function global:Invoke-ArsenikOoklaEngine {
                     $outTask = $proc.StandardOutput.ReadToEndAsync()
                     $errTask = $proc.StandardError.ReadToEndAsync()
                     if (-not $proc.WaitForExit(90000)) {
-                        try { $proc.Kill() } catch { $null = $_ }
+                        try {
+                            $tkExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                            & $tkExe /T /F /PID $proc.Id 2>$null | Out-Null
+                        } catch { $null = $_ }
+                        try { if (-not $proc.HasExited) { $proc.Kill() } } catch { $null = $_ }
+                        $null = try { if ($outTask.Wait(400)) { $outTask.Result } else { '' } } catch { '' }
+                        $null = try { if ($errTask.Wait(400)) { $errTask.Result } else { '' } } catch { '' }
                         Write-Host "  [!] Ookla Speedtest CLI zaman asimina ugradi (90 sn)." -ForegroundColor Yellow
                     } else {
-                        $outText = $outTask.GetAwaiter().GetResult()
-                        $null = $errTask.GetAwaiter().GetResult()
+                        $outText = try { $outTask.GetAwaiter().GetResult() } catch { '' }
+                        $null = try { $errTask.GetAwaiter().GetResult() } catch { '' }
                         $rawOutput = @($outText -split "`r?`n")
                     }
                 } finally {
@@ -688,24 +704,32 @@ function global:Invoke-ArsenikOoklaEngine {
             }
             if ($parsed -and -not $parsed.PSObject.Properties['error'] -and $parsed.download -and [double]$parsed.download.bandwidth -gt 0) {
                 $dlLatProp = if ($parsed.download.PSObject.Properties['latency']) { $parsed.download.latency } else { $null }
-                $ulLatProp = if ($parsed.upload -and $parsed.upload.PSObject.Properties['latency']) { $parsed.upload.latency } else { $null }
+                $hasUploadObj = ($null -ne $parsed.PSObject.Properties['upload'] -and $null -ne $parsed.upload)
+                $ulLatProp = if ($hasUploadObj -and $parsed.upload.PSObject.Properties['latency']) { $parsed.upload.latency } else { $null }
                 $ooklaLoadedDown = if ($null -ne $dlLatProp -and $dlLatProp.PSObject.Properties['iqm'] -and $null -ne $dlLatProp.iqm) { [math]::Round([double]$dlLatProp.iqm, 1) } else { $null }
                 $ooklaLoadedUp   = if ($null -ne $ulLatProp -and $ulLatProp.PSObject.Properties['iqm'] -and $null -ne $ulLatProp.iqm) { [math]::Round([double]$ulLatProp.iqm, 1) } else { $null }
-                $ooklaPing       = [math]::Round([double]$parsed.ping.latency, 1)
-                $ooklaDeltaDown  = if ($null -ne $ooklaLoadedDown) { [math]::Max(0.0, [math]::Round($ooklaLoadedDown - $ooklaPing, 1)) } else { $null }
-                $ooklaDeltaUp    = if ($null -ne $ooklaLoadedUp) { [math]::Max(0.0, [math]::Round($ooklaLoadedUp - $ooklaPing, 1)) } else { $null }
+                $hasPingObj      = ($null -ne $parsed.PSObject.Properties['ping'] -and $null -ne $parsed.ping)
+                $ooklaPing       = if ($hasPingObj -and $parsed.ping.PSObject.Properties['latency'] -and $null -ne $parsed.ping.latency) { [math]::Round([double]$parsed.ping.latency, 1) } else { $null }
+                $ooklaJitter     = if ($hasPingObj -and $parsed.ping.PSObject.Properties['jitter'] -and $null -ne $parsed.ping.jitter) { [math]::Round([double]$parsed.ping.jitter, 1) } else { $null }
+                $ooklaDeltaDown  = if ($null -ne $ooklaLoadedDown -and $null -ne $ooklaPing) { [math]::Max(0.0, [math]::Round($ooklaLoadedDown - $ooklaPing, 1)) } else { $null }
+                $ooklaDeltaUp    = if ($null -ne $ooklaLoadedUp -and $null -ne $ooklaPing) { [math]::Max(0.0, [math]::Round($ooklaLoadedUp - $ooklaPing, 1)) } else { $null }
                 $ooklaGrade      = if ($null -ne $ooklaDeltaDown -or $null -ne $ooklaDeltaUp) { Get-KaanProfileBufferbloatGrade -DeltaDownMs $ooklaDeltaDown -DeltaUpMs $ooklaDeltaUp } else { $null }
                 $ooklaWfGrade    = if ($null -ne $ooklaDeltaDown -or $null -ne $ooklaDeltaUp) { Get-ArsenikWaveformOfficialGrade -DeltaDownMs $ooklaDeltaDown -DeltaUpMs $ooklaDeltaUp } else { $null }
-                $srvName         = [string]$parsed.server.name
-                $srvLoc          = [string]$parsed.server.location
-                $srvCountry      = [string]$parsed.server.country
-                $srvHost         = [string]$parsed.server.host
-                $srvId           = [string]$parsed.server.id
+                $srvObj          = if ($parsed.PSObject.Properties['server']) { $parsed.server } else { $null }
+                $srvName         = if ($srvObj -and $srvObj.PSObject.Properties['name']) { [string]$srvObj.name } else { '' }
+                $srvLoc          = if ($srvObj -and $srvObj.PSObject.Properties['location']) { [string]$srvObj.location } else { '' }
+                $srvCountry      = if ($srvObj -and $srvObj.PSObject.Properties['country']) { [string]$srvObj.country } else { '' }
+                $srvHost         = if ($srvObj -and $srvObj.PSObject.Properties['host']) { [string]$srvObj.host } else { '' }
+                $srvId           = if ($srvObj -and $srvObj.PSObject.Properties['id']) { [string]$srvObj.id } else { '' }
                 $locParts        = @($srvLoc, $srvCountry | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                 $locJoined       = $locParts -join ', '
                 $srvDisplay      = "{0} - {1}" -f $srvName, $(if ($locJoined) { $locJoined } else { $srvLoc })
                 if ($srvId) { $srvDisplay += " [ID:$srvId]" }
                 if ($srvHost) { $srvDisplay += " ($srvHost)" }
+                $extIpVal        = if ($parsed.PSObject.Properties['interface'] -and $parsed.interface -and $parsed.interface.PSObject.Properties['externalIp'] -and $parsed.interface.externalIp) { [string]$parsed.interface.externalIp } else { $null }
+                $ispVal          = if ($parsed.PSObject.Properties['isp']) { $parsed.isp } else { $null }
+                $ulMbpsVal       = if ($hasUploadObj -and $parsed.upload.PSObject.Properties['bandwidth'] -and $null -ne $parsed.upload.bandwidth) { [math]::Round(([double]$parsed.upload.bandwidth * 8) / 1000000, 2) } else { $null }
+                $resUrlVal       = if ($parsed.PSObject.Properties['result'] -and $parsed.result -and $parsed.result.PSObject.Properties['url'] -and $parsed.result.url) { $parsed.result.url } else { $null }
 
                 $ooklaResult = [pscustomobject]@{
                     Status                = 'Success'
@@ -716,20 +740,20 @@ function global:Invoke-ArsenikOoklaEngine {
                     ServerCountry         = $srvCountry
                     ServerHost            = $srvHost
                     ServerId              = $srvId
-                    ExternalIp            = if ($parsed.interface -and $parsed.interface.externalIp) { [string]$parsed.interface.externalIp } else { $null }
-                    ISP                   = $parsed.isp
+                    ExternalIp            = $extIpVal
+                    ISP                   = $ispVal
                     PingMs                = $ooklaPing
-                    JitterMs              = [math]::Round([double]$parsed.ping.jitter, 1)
+                    JitterMs              = $ooklaJitter
                     PacketLoss            = if ($null -ne $parsed.PSObject.Properties['packetLoss'] -and $null -ne $parsed.packetLoss) { [math]::Round([double]$parsed.packetLoss, 2) } else { 0.0 }
                     DownloadMbps          = [math]::Round(([double]$parsed.download.bandwidth * 8) / 1000000, 2)
-                    UploadMbps            = [math]::Round(([double]$parsed.upload.bandwidth * 8) / 1000000, 2)
+                    UploadMbps            = $ulMbpsVal
                     LoadedDownloadPingMs  = $ooklaLoadedDown
                     LoadedUploadPingMs    = $ooklaLoadedUp
                     DeltaDown             = $ooklaDeltaDown
                     DeltaUp               = $ooklaDeltaUp
                     Grade                 = $ooklaGrade
                     OfficialWaveformGrade = $ooklaWfGrade
-                    ResultUrl             = if ($parsed.result -and $parsed.result.url) { $parsed.result.url } else { $null }
+                    ResultUrl             = $resUrlVal
                 }
                 $ooklaExecuted = $true
             } else {
@@ -762,8 +786,8 @@ function global:Invoke-ArsenikOoklaEngine {
                     } catch { $swP.Stop() }
                 }
 
-                $avgP = if ($pings.Count -gt 0) { [math]::Round(($pings | Measure-Object -Average).Average, 1) } else { 0 }
-                $jitt = 0.0
+                $avgP = if ($pings.Count -gt 0) { [math]::Round(($pings | Measure-Object -Average).Average, 1) } else { $null }
+                $jitt = $null
                 if ($pings.Count -gt 1) {
                     $diffs = for ($idx = 1; $idx -lt $pings.Count; $idx++) { [math]::Abs($pings[$idx] - $pings[$idx - 1]) }
                     $jitt = [math]::Round(($diffs | Measure-Object -Average).Average, 1)
@@ -844,11 +868,17 @@ function global:Invoke-ArsenikLibreSpeedEngine {
             $outTask = $proc.StandardOutput.ReadToEndAsync()
             $errTask = $proc.StandardError.ReadToEndAsync()
             if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
-                try { $proc.Kill() } catch { $null = $_ }
+                try {
+                    $tkExe = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+                    & $tkExe /T /F /PID $proc.Id 2>$null | Out-Null
+                } catch { $null = $_ }
+                try { if (-not $proc.HasExited) { $proc.Kill() } } catch { $null = $_ }
+                $null = try { if ($outTask.Wait(400)) { $outTask.Result } else { '' } } catch { '' }
+                $null = try { if ($errTask.Wait(400)) { $errTask.Result } else { '' } } catch { '' }
                 return $null
             }
-            $outText = $outTask.GetAwaiter().GetResult()
-            $null = $errTask.GetAwaiter().GetResult()
+            $outText = try { $outTask.GetAwaiter().GetResult() } catch { '' }
+            $null = try { $errTask.GetAwaiter().GetResult() } catch { '' }
         }
     } catch {
         Write-KaanProfileTrace -Scope 'LibreSpeed' -Message "LibreSpeed CLI hatasi: $($_.Exception.Message)"
@@ -862,13 +892,15 @@ function global:Invoke-ArsenikLibreSpeedEngine {
         $parsed = $outText | ConvertFrom-Json -ErrorAction Stop
         $item = @($parsed) | Select-Object -First 1
         if (-not $item) { return $null }
-        $dl = if ($null -ne $item.download) { [math]::Round([double]$item.download, 2) } else { $null }
-        $ul = if ($null -ne $item.upload) { [math]::Round([double]$item.upload, 2) } else { $null }
-        $ping = if ($null -ne $item.ping) { [math]::Round([double]$item.ping, 1) } else { $null }
-        $jitter = if ($null -ne $item.jitter) { [math]::Round([double]$item.jitter, 1) } else { $null }
-        $srvName = if ($item.server -and $item.server.name) { [string]$item.server.name } else { 'LibreSpeed Sunucusu' }
-        $srvSponsor = if ($item.server -and $item.server.sponsor) { " ($($item.server.sponsor))" } else { '' }
-        $isp = if ($item.client -and $item.client.org) { [string]$item.client.org } elseif ($item.client -and $item.client.isp) { [string]$item.client.isp } else { '--' }
+        $dl = if ($item.PSObject.Properties['download'] -and $null -ne $item.download) { [math]::Round([double]$item.download, 2) } else { $null }
+        $ul = if ($item.PSObject.Properties['upload'] -and $null -ne $item.upload) { [math]::Round([double]$item.upload, 2) } else { $null }
+        $ping = if ($item.PSObject.Properties['ping'] -and $null -ne $item.ping) { [math]::Round([double]$item.ping, 1) } else { $null }
+        $jitter = if ($item.PSObject.Properties['jitter'] -and $null -ne $item.jitter) { [math]::Round([double]$item.jitter, 1) } else { $null }
+        $lsSrv = if ($item.PSObject.Properties['server']) { $item.server } else { $null }
+        $srvName = if ($lsSrv -and $lsSrv.PSObject.Properties['name'] -and $lsSrv.name) { [string]$lsSrv.name } else { 'LibreSpeed Sunucusu' }
+        $srvSponsor = if ($lsSrv -and $lsSrv.PSObject.Properties['sponsor'] -and $lsSrv.sponsor) { " ($($lsSrv.sponsor))" } else { '' }
+        $lsCli = if ($item.PSObject.Properties['client']) { $item.client } else { $null }
+        $isp = if ($lsCli -and $lsCli.PSObject.Properties['org'] -and $lsCli.org) { [string]$lsCli.org } elseif ($lsCli -and $lsCli.PSObject.Properties['isp'] -and $lsCli.isp) { [string]$lsCli.isp } else { '--' }
         if ($dl -and $dl -gt 0) {
             return [pscustomobject]@{
                 Status       = 'Success'
@@ -900,8 +932,10 @@ function global:librespeed {
     }
     $res = Invoke-ArsenikLibreSpeedEngine
     if (-not $res) {
-        Write-Host "  [!] librespeed-cli bulunamadi veya yanit vermedi (winget install LibreSpeed.librespeed-cli)." -ForegroundColor Yellow
-        return
+        if (-not $Json) {
+            Write-Host "  [!] librespeed-cli bulunamadi veya yanit vermedi (winget install LibreSpeed.librespeed-cli)." -ForegroundColor Yellow
+        }
+        return $null
     }
     if ($Json) { return $res }
     Write-ArsenikKV -Key 'Test Sunucusu' -Value $res.Server -ValueColor 'Green'
@@ -961,7 +995,7 @@ function global:Invoke-ArsenikFastEngine {
                 $parsed = @($fastObj.targets)
                 if ($parsed.Count -gt 0) {
                     $targets = $parsed
-                    if ($fastObj.PSObject.Properties['client'] -and $fastObj.client -and $fastObj.client.isp) {
+                    if ($fastObj.PSObject.Properties['client'] -and $fastObj.client -and $fastObj.client.PSObject.Properties['isp'] -and $fastObj.client.isp) {
                         $fastClientIsp = [string]$fastObj.client.isp
                     }
                     break
@@ -1001,7 +1035,9 @@ function global:Invoke-ArsenikFastEngine {
                 $fastServerHost = $pUri.Host
             }
             if ($primary.PSObject.Properties['location'] -and $primary.location) {
-                $locArr = @($primary.location.city, $primary.location.country | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $locCity = if ($primary.location.PSObject.Properties['city']) { $primary.location.city } else { $null }
+                $locCountry = if ($primary.location.PSObject.Properties['country']) { $primary.location.country } else { $null }
+                $locArr = @($locCity, $locCountry | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                 if ($locArr.Count -gt 0) { $fastServerLoc = ($locArr -join ', ') }
             }
             $sepDot = [char]0x00B7
@@ -1137,6 +1173,7 @@ function global:Invoke-ArsenikPingZeroEngine {
                     $tcpClient = [System.Net.Sockets.TcpClient]::new()
                     $swTcp = [System.Diagnostics.Stopwatch]::StartNew()
                     $cTask = $tcpClient.ConnectAsync($row.Address, 443)
+                    $null = $cTask.ContinueWith({ param($t) $null = $t.Exception }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted)
                     if ($cTask.Wait(600) -and $tcpClient.Connected) {
                         $swTcp.Stop()
                         $tcpSamples.Add([math]::Round($swTcp.Elapsed.TotalMilliseconds, 1))
@@ -1166,8 +1203,10 @@ function global:Invoke-ArsenikPingZeroEngine {
     }
 
     if (-not $Quiet) {
+        $pzGlyphs = (Get-Variable -Name 'ArsenikGlyphs' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+        $pzRule = if ($pzGlyphs -and $pzGlyphs.H) { [string]$pzGlyphs.H } else { '-' }
         Write-Host ("  {0,-24} {1,-16} {2,7} {3,7} {4,7} {5,7} {6,8} {7,6}" -f 'HEDEF', 'ADRES', 'MIN', 'ORT', 'P95', 'MAKS', 'JITTER', 'KAYIP') -ForegroundColor Gray
-        Write-Host ("  {0}" -f (([string]$global:ArsenikGlyphs.H) * 86)) -ForegroundColor DarkGray
+        Write-Host ("  {0}" -f ($pzRule * 86)) -ForegroundColor DarkGray
         $fmt = { param($v) if ($null -eq $v) { '--' } else { '{0:0.#}' -f $v } }
         foreach ($row in $latency) {
             $color = if ($row.Replies -eq 0) { 'Red' } elseif ($row.LossPct -gt 0 -or $row.JitterMs -gt 10) { 'Yellow' } else { 'Green' }
@@ -1184,23 +1223,23 @@ function global:Invoke-ArsenikPingZeroEngine {
         $remote = @($latency | Where-Object { $_.Replies -gt 0 -and $_.Address -notin $localAddrs })
     }
     $best = $remote | Sort-Object AvgMs | Select-Object -First 1
-    $lowestPing = if ($best) { $best.MinMs } else { 9999.0 }
-    $avgGamePing = if ($remote.Count) { [math]::Round(($remote | Measure-Object -Property AvgMs -Average).Average, 1) } else { 0.0 }
-    $gameJitter = if ($best -and $null -ne $best.JitterMs) { $best.JitterMs } else { 0.0 }
+    $lowestPing = if ($best) { $best.MinMs } else { $null }
+    $avgGamePing = if ($remote.Count) { [math]::Round(($remote | Measure-Object -Property AvgMs -Average).Average, 1) } else { $null }
+    $gameJitter = if ($best -and $null -ne $best.JitterMs) { $best.JitterMs } else { $null }
     $bestP95 = if ($best -and $best.PSObject.Properties['P95Ms']) { $best.P95Ms } else { $null }
 
-    $gradePing = if ($best) { $best.AvgMs } else { 9999.0 }
-    $gamingGrade = if ($gradePing -lt 25 -and $gameJitter -le 5.0 -and ($null -eq $bestP95 -or [double]$bestP95 -lt 35.0)) { 'Kusursuz (E-Spor / Turnuva Duzeyi)' }
-                   elseif ($gradePing -lt 25) { 'Cok Iyi (Hafif Dalgalanma)' }
-                   elseif ($gradePing -lt 50) { 'Cok Iyi (Akici Rekabetci Oyun)' }
-                   elseif ($gradePing -lt 85) { 'Orta (Kabul Edilebilir Gecikme)' }
+    $gamingGrade = if (-not $best) { 'Olculemedi' }
+                   elseif ($best.AvgMs -lt 25 -and ($null -eq $gameJitter -or $gameJitter -le 5.0) -and ($null -eq $bestP95 -or [double]$bestP95 -lt 35.0)) { 'Kusursuz (E-Spor / Turnuva Duzeyi)' }
+                   elseif ($best.AvgMs -lt 25) { 'Cok Iyi (Hafif Dalgalanma)' }
+                   elseif ($best.AvgMs -lt 50) { 'Cok Iyi (Akici Rekabetci Oyun)' }
+                   elseif ($best.AvgMs -lt 85) { 'Orta (Kabul Edilebilir Gecikme)' }
                    else { 'Yuksek (Takilma Riski)' }
 
     return [pscustomobject]@{
         Status          = if ($best) { 'Success' } else { 'Failed' }
         Engine          = 'PingZero Parallel Latency Engine'
         BestPingMs      = $lowestPing
-        BestAvgMs       = if ($best) { $best.AvgMs } else { 0.0 }
+        BestAvgMs       = if ($best) { $best.AvgMs } else { $null }
         BestP95Ms       = $bestP95
         BestHub         = if ($best) { $best.Name } else { '' }
         AvgPingMs       = $avgGamePing

@@ -24,7 +24,10 @@ function global:yardim {
         [string]$Kategori
     )
 
-    $t = $global:ArsenikTheme
+    $t = (Get-Variable -Name 'ArsenikTheme' -Scope Global -ValueOnly -ErrorAction SilentlyContinue)
+    if (-not $t) {
+        $t = @{ Reset = ''; Bold = ''; Blue = ''; Amber = ''; Cyan = ''; Purple = ''; Green = ''; Text = '' }
+    }
 
     $sb = [System.Text.StringBuilder]::new(4096)
     $addRow = {
@@ -65,7 +68,7 @@ function global:yardim {
         [void]$sb.AppendLine("`n  $($t.Cyan)$($t.Bold)AG$($t.Reset)")
         & $addRow 'hiz-capraz'       '5 motorlu test (-CompareLast|-ExportPath *.md|*.csv)' $t.Cyan
         & $addRow 'hiz-profil'       'Hazir profil: -List | Oyun|Yayin|Toplanti|Tam' $t.Cyan
-        & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (-Json | yedek: librespeed)' $t.Cyan
+        & $addRow 'speedtest'        'Resmi Ookla Speedtest CLI (-Json | yedek: hiz-capraz)' $t.Cyan
         & $addRow 'bufferbloat'      'Yuk altinda gecikme ve Bufferbloat notu (A+ - F)' $t.Cyan
         & $addRow 'pingzero'         'Oyun sunuculari canli ping, P95 ve jitter (-Json)' $t.Cyan
         & $addRow 'dpi [ac|kapat]'   'Sansur kalkanini yonetir (-DryRun|-Json|tara)' $t.Cyan
