@@ -532,8 +532,8 @@ function global:sansur-tara {
     )
     $endpoints = [System.Collections.Generic.List[object]]::new()
     if (Get-KaanUtilRoot) {
-        $null = Import-KaanProfileFunction -Name 'Invoke-KaanCensorshipScan'
-        if (Get-Command -Name 'Test-KaanCensorshipStatus' -ErrorAction SilentlyContinue) {
+        $null = Import-KaanProfileFunction -Name 'Test-KaanCensorshipStatus'
+        if (Get-Command -Name 'Test-KaanCensorshipStatus' -ErrorAction Ignore) {
             if (-not $Json) {
                 Write-Host "  [DPI] Filtrelenen uclara baglanti test ediliyor..." -ForegroundColor Cyan
             }

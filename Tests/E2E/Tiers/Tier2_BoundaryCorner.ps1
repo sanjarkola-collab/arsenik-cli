@@ -874,4 +874,50 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W3_OK:True'
     }
+
+    It 'T2.38: Cold Import-KaanProfileFunction lazy-stub invocation and sansur-tara KaanUtil bridge' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $coldResult = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            $ok = Import-KaanProfileFunction -Name 'which'
+            $impCmd = Get-Command -Name 'Import-KaanProfileFunction' -ErrorAction Ignore
+            $stillDefined = ($null -ne $impCmd)
+            $isReal = ($stillDefined -and $impCmd.ScriptBlock.Ast.Find({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                [string]::Equals($n.GetCommandName(), 'Invoke-ArsenikLazy', [StringComparison]::OrdinalIgnoreCase)
+            }, $true) -eq $null)
+            Write-Output ("COLD_IMPORT_OK:{0}" -f ($ok -eq $true -and $stillDefined -and $isReal))
+        }
+        Assert-Equal -Actual $coldResult.ExitCode -Expected 0 -Message $coldResult.StdErr
+        Assert-Match -Actual $coldResult.StdOut -Pattern 'COLD_IMPORT_OK:True'
+        if ($coldResult.StdErr -match 'sonsuz dongu engellendi') {
+            throw "Unexpected recursion guard trigger on cold Import-KaanProfileFunction: $($coldResult.StdErr)"
+        }
+
+        $bridgeResult = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            $script:capturedImportName = $null
+            function global:Get-KaanUtilRoot { 'C:\MockKaanUtil' }
+            function global:Import-KaanProfileFunction {
+                param($Name)
+                $script:capturedImportName = $Name
+                return $true
+            }
+            function global:Test-KaanCensorshipStatus {
+                @([pscustomobject]@{ Target = 'Discord'; Host = 'gateway.discord.gg'; Accessible = $true })
+            }
+            $json = sansur-tara -Json | ConvertFrom-Json
+            $bridgeOk = (
+                $script:capturedImportName -eq 'Test-KaanCensorshipStatus' -and
+                $json.TotalCount -eq 1 -and
+                $json.Endpoints[0].Method -eq 'TLS'
+            )
+            Write-Output ("BRIDGE_OK:{0}" -f $bridgeOk)
+        }
+        Assert-Equal -Actual $bridgeResult.ExitCode -Expected 0 -Message $bridgeResult.StdErr
+        Assert-Match -Actual $bridgeResult.StdOut -Pattern 'BRIDGE_OK:True'
+    }
 }
