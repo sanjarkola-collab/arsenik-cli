@@ -1240,4 +1240,117 @@ CatalogFile.NTx86=missing_b.cat
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W7_ALL_OK:True'
     }
+
+    It 'T2.43: Wave 8 (CatalogInformation hash mismatch, cold HttpClient, malformed speed history JSON, AdGuard PublicTrusted, tr-TR whatif, foreign OnIdle preserve, sistem-saglik LASTEXITCODE, freellm ContentType)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            . "$env:ARSENIK_TEST_ROOT\Microsoft.PowerShell_profile.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\core.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\ui.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\network.ps1"
+            . "$env:ARSENIK_TEST_ROOT\subsystems\system.ps1"
+
+            # 1. Tampered .sys rejected even when CatalogInformation lacks HashMismatch property
+            $tmpDrv = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_w8_drv_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpDrv -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $tmpDrv 'test.cat') -Value 'cat' -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $tmpDrv 'test.sys') -Value 'tampered' -Encoding ASCII
+            @"
+[Version]
+Signature="`$WINDOWS NT`$"
+CatalogFile=test.cat
+"@ | Set-Content -LiteralPath (Join-Path $tmpDrv 'test.inf') -Encoding ASCII
+            function global:Get-AuthenticodeSignature { param($LiteralPath, $ErrorAction) $null = $LiteralPath, $ErrorAction; [pscustomobject]@{ Status = 'Valid'; SignerCertificate = $null } }
+            function global:Test-FileCatalog {
+                param($CatalogFilePath, $Path, [switch]$Detailed, $ErrorAction)
+                $null = $CatalogFilePath, $Path, $Detailed, $ErrorAction
+                [pscustomobject]@{
+                    Status       = 'Valid'
+                    CatalogItems = @{ 'test.inf' = 'AAA'; 'test.sys' = 'BBB' }
+                    PathItems    = @{ 'test.inf' = 'AAA'; 'test.sys' = 'CCC' }
+                }
+            }
+            function global:Test-KaanProfileElevated { param([switch]$Quiet) $null = $Quiet; $true }
+            function global:Get-KaanUtilRoot { $null }
+            function global:Get-KaanProfileRoot { $null }
+            $drvOut = (driverguncelle -DriversPath $tmpDrv -Install 6>&1 | Out-String)
+            Remove-Item -LiteralPath $tmpDrv -Recurse -Force -ErrorAction Ignore
+            $catOk = ($drvOut -match 'Katalogla dogrulanamayan INF' -and $drvOut -match 'uncoveredInf=1')
+
+            # 2. Cold Get-ArsenikNetworkContext invokes New-ArsenikHttpClient without pre-loaded type guard
+            $script:w8HttpCalled = 0
+            function global:New-ArsenikHttpClient { param($TimeoutSec, [switch]$PreferHttp2) $null = $TimeoutSec, $PreferHttp2; $script:w8HttpCalled++; $null }
+            function global:Get-NetAdapter { @([pscustomobject]@{ Name = 'Ethernet'; InterfaceDescription = 'NIC'; Status = 'Up'; ifIndex = 1; Virtual = $false; MediaType = '802.3'; LinkSpeed = '1 Gbps' }) }
+            function global:Get-DnsClientServerAddress { @([pscustomobject]@{ InterfaceAlias = 'Ethernet'; ServerAddresses = @('1.1.1.1') }) }
+            function global:Get-DnsClientDohServerAddress { @() }
+            function global:Get-NetUDPEndpoint { param($LocalPort, $ErrorAction) $null = $LocalPort, $ErrorAction; @() }
+            function global:Get-NetTCPConnection { param($LocalPort, $State, $ErrorAction) $null = $LocalPort, $State, $ErrorAction; @() }
+            function global:Resolve-DnsName { throw 'skip' }
+            $null = Get-ArsenikNetworkContext
+            $httpOk = ($script:w8HttpCalled -ge 1)
+
+            # 3. Malformed numeric strings in Show-ArsenikSpeedHistory -Json do not throw
+            $histOk = $false
+            $tmpHist = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_w8_hist_' + [guid]::NewGuid().ToString('N') + '.jsonl')
+            $oldHistEnv = $env:ARSENIK_SPEED_HISTORY_PATH
+            try {
+                $env:ARSENIK_SPEED_HISTORY_PATH = $tmpHist
+                $lines = @(
+                    '{"Timestamp":"2027-01-01T00:00:00Z","Mode":"Full","DownloadMbps":"bad","UploadMbps":"NaN","PingMs":"Infinity","Grade":"A"}'
+                    '{"Timestamp":"2027-01-01T01:00:00Z","Mode":"Full","DownloadMbps":"100.5","UploadMbps":"50.2","PingMs":"12.4","Grade":"A+","Server":"IST"}'
+                )
+                [System.IO.File]::WriteAllLines($tmpHist, $lines, [System.Text.UTF8Encoding]::new($false))
+                $csvOut = Join-Path ([System.IO.Path]::GetTempPath()) ('arsenik_w8_hist_' + [guid]::NewGuid().ToString('N') + '.csv')
+                $hj = Show-ArsenikSpeedHistory -Json -CsvExportPath $csvOut | ConvertFrom-Json
+                $csvHdr = if (Test-Path -LiteralPath $csvOut) { (Get-Content -LiteralPath $csvOut -TotalCount 1) } else { '' }
+                Remove-Item -LiteralPath $csvOut -Force -ErrorAction Ignore
+                $histOk = ($null -ne $hj.Download -and $hj.Download.Avg -eq 100.5 -and $null -eq $hj.TrendDelta.DownloadDeltaMbps -and $csvHdr -match 'Timestamp' -and $csvHdr -match 'Mode' -and $csvHdr -match 'Server')
+            } finally {
+                $env:ARSENIK_SPEED_HISTORY_PATH = $oldHistEnv
+                if (Test-Path -LiteralPath $tmpHist) { Remove-Item -LiteralPath $tmpHist -Force -ErrorAction Ignore }
+            }
+
+            # 4. dns.ps1 classifies AdGuard as PublicTrusted & diagnostics.ps1 handles HTTP error responses
+            $dnsTxt = [System.IO.File]::ReadAllText((Join-Path $env:ARSENIK_TEST_ROOT 'subsystems\network\dns.ps1'), [System.Text.Encoding]::UTF8)
+            $diagTxt = [System.IO.File]::ReadAllText((Join-Path $env:ARSENIK_TEST_ROOT 'subsystems\network\diagnostics.ps1'), [System.Text.Encoding]::UTF8)
+            $adgOk = ($dnsTxt -match '94\.140\.14\.\*' -and $dnsTxt -match 'AdGuard DNS' -and $diagTxt -match '\$errResp\.StatusCode')
+
+            # 5. tr-TR safe common param lookup + WhatIf:$false + reload-profile preserves foreign OnIdle subscriber
+            $profTxt = [System.IO.File]::ReadAllText((Join-Path $env:ARSENIK_TEST_ROOT 'Microsoft.PowerShell_profile.ps1'), [System.Text.Encoding]::UTF8)
+            $trWhatIfOk = ($profTxt -match 'OrdinalIgnoreCase' -and $profTxt -match 'Remove-Item -Path \("Function:\\" \+ \$Command\) -Force -ErrorAction SilentlyContinue -WhatIf:\$false')
+            $foreignJob = Register-EngineEvent -SourceIdentifier PowerShell.OnIdle -MaxTriggerCount 1 -Action { $null = 1 }
+            $onIdleOk = $false
+            $oldProf = Get-Variable -Name 'PROFILE' -ValueOnly -ErrorAction SilentlyContinue
+            $oldRoot = Get-Variable -Name 'ArsenikProfileRoot' -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+            try {
+                Set-Variable -Name 'ArsenikProfileRoot' -Scope Global -Value $env:ARSENIK_TEST_ROOT
+                Set-Variable -Name 'PROFILE' -Value (Join-Path $env:ARSENIK_TEST_ROOT 'Microsoft.PowerShell_profile.ps1')
+                Set-Variable -Name 'ArsenikOnIdleJobName' -Scope Global -Value 'arsenik-nonexistent-w8-job'
+                reload-profile
+                $stillThere = @(Get-EventSubscriber -Force -ErrorAction SilentlyContinue | Where-Object { $_.Action -and $_.Action.Name -eq $foreignJob.Name })
+                $onIdleOk = ($stillThere.Count -eq 1)
+            } finally {
+                Set-Variable -Name 'PROFILE' -Value $oldProf
+                Set-Variable -Name 'ArsenikProfileRoot' -Scope Global -Value $oldRoot
+                Get-EventSubscriber -Force -ErrorAction SilentlyContinue | Where-Object { $_.Action -and $_.Action.Name -eq $foreignJob.Name } | Unregister-Event -Force -ErrorAction SilentlyContinue
+            }
+
+            # 6. sistem-saglik -Deep source restores LASTEXITCODE and matches Turkish basariyla
+            $hlthTxt = [System.IO.File]::ReadAllText((Join-Path $env:ARSENIK_TEST_ROOT 'subsystems\system\health.ps1'), [System.Text.Encoding]::UTF8)
+            $hlthOk = ($hlthTxt -match 'prevExitCode' -and $hlthTxt -match 'ba\[sş\]ar\[iı\]yla' -and $hlthTxt -match '0\.0\.0\.0/0')
+
+            # 7. local\freellm.ps1 (if present locally) uses -ContentType instead of Content-Type header
+            $freeOk = $true
+            $freePath = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\local\freellm.ps1'
+            if (Test-Path -LiteralPath $freePath -PathType Leaf) {
+                $freeTxt = [System.IO.File]::ReadAllText($freePath, [System.Text.Encoding]::UTF8)
+                $freeOk = ($freeTxt -match '-ContentType ''application/json; charset=utf-8''' -and $freeTxt -notmatch '"Content-Type"\s*=\s*"application/json')
+            }
+
+            Write-Output ("W8_ALL_OK:{0}|cat={1}|http={2}|hist={3}|adg={4}|tr={5}|idle={6}|hlth={7}|free={8}" -f ($catOk -and $httpOk -and $histOk -and $adgOk -and $trWhatIfOk -and $onIdleOk -and $hlthOk -and $freeOk), $catOk, $httpOk, $histOk, $adgOk, $trWhatIfOk, $onIdleOk, $hlthOk, $freeOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W8_ALL_OK:True'
+    }
 }

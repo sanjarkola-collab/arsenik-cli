@@ -317,7 +317,7 @@ function global:Import-KaanProfileFunction {
 
     # 2. Check if $Name matches a known Arsenik subsystem
     $knownSubsystems = @('core', 'system', 'network', 'tools', 'help', 'ui')
-    $nameLower = $Name.Trim().Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').ToLowerInvariant()
+    $nameLower = $Name.Trim().Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').Replace('ç', 'c').Replace('Ç', 'c').Replace('ş', 's').Replace('Ş', 's').Replace('ğ', 'g').Replace('Ğ', 'g').Replace('ö', 'o').Replace('Ö', 'o').Replace('ü', 'u').Replace('Ü', 'u').ToLowerInvariant()
     if ($knownSubsystems -contains $nameLower) {
         return (Import-KaanProfileFunction -Subsystem $nameLower)
     }
@@ -798,9 +798,13 @@ function global:gd { git diff @args }
 function global:gb { if ($args.Count -gt 0) { git branch @args } else { git branch -a } }
 function global:gco { if ($args.Count -gt 0) { git checkout @args } else { git checkout main } }
 function global:gundo {
-    $global:LASTEXITCODE = 0
+    if (-not (Get-Command -Name 'git' -CommandType Application -ErrorAction SilentlyContinue)) {
+        Write-Host "  [!] git bulunamadi." -ForegroundColor Yellow
+        return
+    }
+    $global:LASTEXITCODE = -1
     git reset --soft HEAD~1
-    if ($LASTEXITCODE -eq 0) {
+    if ($? -and $LASTEXITCODE -eq 0) {
         Write-Host "  [OK] Son commit geri alindi (degisiklikler staged korundu)." -ForegroundColor Green
     } else {
         Write-Host "  [!] Son commit geri alinamadi (git deposu veya onceki commit yok)." -ForegroundColor Yellow

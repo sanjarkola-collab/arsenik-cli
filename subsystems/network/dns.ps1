@@ -606,6 +606,11 @@ function global:dnsleak {
             $statusColor = [ConsoleColor]::Green
             $classification = 'PublicTrusted'
             $knownSecureCount++
+        } elseif ($ptr -like '*adguard*' -or $ip -like '94.140.14.*' -or $ip -like '94.140.15.*' -or $ip.StartsWith('2a10:50c0:', [StringComparison]::OrdinalIgnoreCase)) {
+            $provider = 'AdGuard DNS'
+            $statusColor = [ConsoleColor]::Green
+            $classification = 'PublicTrusted'
+            $knownSecureCount++
         } elseif ([regex]::IsMatch([string]$ptr, 'ttnet|turktelekom|superonline|vodafone|turknet|sol\.net|kablonet', 'IgnoreCase, CultureInvariant')) {
             $provider = 'YEREL ISS COZUMLEYICISI (SIZINTI)'
             $statusColor = [ConsoleColor]::Red
@@ -694,8 +699,9 @@ function global:flushdns {
     } catch {
         # DnsClient modulu yoksa ya da cagri reddedilirse Windows'un kendi araci denenir
         $reason = $_.Exception.Message
+        $global:LASTEXITCODE = -1
         $null = ipconfig.exe /flushdns
-        if ($LASTEXITCODE -eq 0) {
+        if ($? -and $LASTEXITCODE -eq 0) {
             Write-Host "  [OK] DNS onbellegi temizlendi (ipconfig /flushdns)." -ForegroundColor Green
         } else {
             Write-Warning "DNS onbellegi temizlenemedi: $reason"

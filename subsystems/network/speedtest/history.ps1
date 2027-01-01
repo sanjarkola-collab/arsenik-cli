@@ -146,12 +146,48 @@ function global:Show-ArsenikSpeedHistory {
         return
     }
 
+    $getProp = {
+        param($Obj, [string]$Name)
+        if ($null -eq $Obj) { return $null }
+        $p = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $p) { return $p.Value }
+        return $null
+    }
+
+    $tryParseDouble = {
+        param([object]$Val)
+        if ($null -eq $Val) { return $null }
+        [double]$outNum = 0.0
+        if ([double]::TryParse([string]$Val, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$outNum) -and -not [double]::IsNaN($outNum) -and -not [double]::IsInfinity($outNum)) {
+            return $outNum
+        }
+        return $null
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($CsvExportPath)) {
         $CsvExportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CsvExportPath.Trim())
         try {
             $csvDir = Split-Path -Parent $CsvExportPath
             if ($csvDir -and -not [System.IO.Directory]::Exists($csvDir)) { $null = New-Item -Path $csvDir -ItemType Directory -Force }
-            $records | Export-Csv -LiteralPath $CsvExportPath -NoTypeInformation -Encoding UTF8 -Force
+            $csvCols = [System.Collections.Generic.List[string]]::new()
+            $csvColSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($baseCol in @('Timestamp', 'Mode', 'DownloadMbps', 'UploadMbps', 'FastMbps', 'PingMs', 'JitterMs', 'DeltaDownMs', 'DeltaUpMs', 'Grade', 'Confidence', 'ISP')) {
+                if ($csvColSet.Add($baseCol)) { $csvCols.Add($baseCol) }
+            }
+            foreach ($rec in $records) {
+                if ($null -eq $rec) { continue }
+                foreach ($prop in $rec.PSObject.Properties) {
+                    if ($csvColSet.Add($prop.Name)) { $csvCols.Add($prop.Name) }
+                }
+            }
+            $csvRows = foreach ($rec in $records) {
+                $rowMap = [ordered]@{}
+                foreach ($colName in $csvCols) {
+                    $rowMap[$colName] = & $getProp $rec $colName
+                }
+                [pscustomobject]$rowMap
+            }
+            @($csvRows) | Export-Csv -LiteralPath $CsvExportPath -NoTypeInformation -Encoding UTF8 -Force
             if (-not $Json) {
                 Write-Host "  [OK] Hiz gecmisi CSV disa aktarildi: $CsvExportPath" -ForegroundColor Green
             }
@@ -165,23 +201,16 @@ function global:Show-ArsenikSpeedHistory {
     $dlVals = [System.Collections.Generic.List[double]]::new()
     $ulVals = [System.Collections.Generic.List[double]]::new()
     $pingVals = [System.Collections.Generic.List[double]]::new()
-    $getProp = {
-        param($Obj, [string]$Name)
-        if ($null -eq $Obj) { return $null }
-        $p = $Obj.PSObject.Properties[$Name]
-        if ($null -ne $p) { return $p.Value }
-        return $null
-    }
 
     if ($Json) {
         foreach ($r in $records) {
-            $rDl   = & $getProp $r 'DownloadMbps'
-            $rUl   = & $getProp $r 'UploadMbps'
-            $rPing = & $getProp $r 'PingMs'
+            $rDl   = & $tryParseDouble (& $getProp $r 'DownloadMbps')
+            $rUl   = & $tryParseDouble (& $getProp $r 'UploadMbps')
+            $rPing = & $tryParseDouble (& $getProp $r 'PingMs')
             $rGrd  = & $getProp $r 'Grade'
-            if ($null -ne $rDl) { $dlVals.Add([double]$rDl) }
-            if ($null -ne $rUl) { $ulVals.Add([double]$rUl) }
-            if ($null -ne $rPing) { $pingVals.Add([double]$rPing) }
+            if ($null -ne $rDl) { $dlVals.Add($rDl) }
+            if ($null -ne $rUl) { $ulVals.Add($rUl) }
+            if ($null -ne $rPing) { $pingVals.Add($rPing) }
             $gRaw = if ($rGrd) { [string]$rGrd } else { '' }
             if ($gRaw -and $gRaw -ne '--' -and $gRaw -ne 'Olculemedi') {
                 if ($gradeCounts.Contains($gRaw)) { $gradeCounts[$gRaw]++ } else { $gradeCounts[$gRaw] = 1 }
@@ -203,13 +232,13 @@ function global:Show-ArsenikSpeedHistory {
         if ($records.Count -ge 2) {
             $lastRec = $records[$records.Count - 1]
             $prevRec = $records[$records.Count - 2]
-            $lDl = & $getProp $lastRec 'DownloadMbps'
-            $pDl = & $getProp $prevRec 'DownloadMbps'
-            $lP  = & $getProp $lastRec 'PingMs'
-            $pP  = & $getProp $prevRec 'PingMs'
+            $lDl = & $tryParseDouble (& $getProp $lastRec 'DownloadMbps')
+            $pDl = & $tryParseDouble (& $getProp $prevRec 'DownloadMbps')
+            $lP  = & $tryParseDouble (& $getProp $lastRec 'PingMs')
+            $pP  = & $tryParseDouble (& $getProp $prevRec 'PingMs')
             $trendDelta = [ordered]@{
-                DownloadDeltaMbps = if ($null -ne $lDl -and $null -ne $pDl) { [math]::Round(([double]$lDl - [double]$pDl), 2) } else { $null }
-                PingDeltaMs       = if ($null -ne $lP -and $null -ne $pP) { [math]::Round(([double]$lP - [double]$pP), 2) } else { $null }
+                DownloadDeltaMbps = if ($null -ne $lDl -and $null -ne $pDl) { [math]::Round(($lDl - $pDl), 2) } else { $null }
+                PingDeltaMs       = if ($null -ne $lP -and $null -ne $pP) { [math]::Round(($lP - $pP), 2) } else { $null }
             }
         }
         return ([ordered]@{
@@ -233,21 +262,21 @@ function global:Show-ArsenikSpeedHistory {
     foreach ($r in $records) {
         $rTs   = & $getProp $r 'Timestamp'
         $rMode = & $getProp $r 'Mode'
-        $rDl   = & $getProp $r 'DownloadMbps'
-        $rUl   = & $getProp $r 'UploadMbps'
-        $rPing = & $getProp $r 'PingMs'
+        $rDl   = & $tryParseDouble (& $getProp $r 'DownloadMbps')
+        $rUl   = & $tryParseDouble (& $getProp $r 'UploadMbps')
+        $rPing = & $tryParseDouble (& $getProp $r 'PingMs')
         $rGrd  = & $getProp $r 'Grade'
         $tsStr = Format-ArsenikHistoryTimestamp -Timestamp $rTs
         $modeStr = if ($null -ne $rMode -and -not [string]::IsNullOrWhiteSpace([string]$rMode)) { [string]$rMode } else { '--' }
-        $dlStr = if ($null -ne $rDl) { "{0,7:N1} Mbps" -f [double]$rDl } else { '         -- ' }
-        $ulStr = if ($null -ne $rUl) { "{0,7:N1} Mbps" -f [double]$rUl } else { '         -- ' }
-        $pStr  = if ($null -ne $rPing) { "{0,5:N1} ms" -f [double]$rPing } else { '     -- ' }
+        $dlStr = if ($null -ne $rDl) { "{0,7:N1} Mbps" -f $rDl } else { '         -- ' }
+        $ulStr = if ($null -ne $rUl) { "{0,7:N1} Mbps" -f $rUl } else { '         -- ' }
+        $pStr  = if ($null -ne $rPing) { "{0,5:N1} ms" -f $rPing } else { '     -- ' }
         $gRaw  = if ($rGrd) { [string]$rGrd } else { '--' }
         $gLvl  = switch ($gRaw) { 'A+' { 'OK' } 'A' { 'OK' } 'B' { 'Info' } 'C' { 'Warn' } 'D' { 'Warn' } 'F' { 'Err' } default { 'Skip' } }
         $gBadge = if ($gRaw -ne '--') { Format-ArsenikBadge -Text $gRaw -Level $gLvl } else { "$($t.Muted)--$($t.Reset)" }
-        if ($null -ne $rDl) { $dlVals.Add([double]$rDl) }
-        if ($null -ne $rUl) { $ulVals.Add([double]$rUl) }
-        if ($null -ne $rPing) { $pingVals.Add([double]$rPing) }
+        if ($null -ne $rDl) { $dlVals.Add($rDl) }
+        if ($null -ne $rUl) { $ulVals.Add($rUl) }
+        if ($null -ne $rPing) { $pingVals.Add($rPing) }
         if ($gRaw -ne '--' -and $gRaw -ne 'Olculemedi') {
             if ($gradeCounts.Contains($gRaw)) { $gradeCounts[$gRaw]++ } else { $gradeCounts[$gRaw] = 1 }
         }
@@ -350,10 +379,29 @@ function global:Get-ArsenikSpeedComparison {
     $pTs = & $getP $prev 'Timestamp'
     $pMode = & $getP $prev 'Mode'
 
-    $dDl = if ($null -ne $cDl -and $null -ne $pDl) { [math]::Round(([double]$cDl - [double]$pDl), 2) } else { $null }
-    $dUl = if ($null -ne $cUl -and $null -ne $pUl) { [math]::Round(([double]$cUl - [double]$pUl), 2) } else { $null }
-    $dPing = if ($null -ne $cPing -and $null -ne $pPing) { [math]::Round(([double]$cPing - [double]$pPing), 2) } else { $null }
-    $dJit = if ($null -ne $cJit -and $null -ne $pJit) { [math]::Round(([double]$cJit - [double]$pJit), 2) } else { $null }
+    $tryParseCmp = {
+        param([object]$Val)
+        if ($null -eq $Val) { return $null }
+        [double]$outNum = 0.0
+        if ([double]::TryParse([string]$Val, [System.Globalization.NumberStyles]::Float, $inv, [ref]$outNum) -and -not [double]::IsNaN($outNum) -and -not [double]::IsInfinity($outNum)) {
+            return $outNum
+        }
+        return $null
+    }
+
+    $cDlNum   = & $tryParseCmp $cDl
+    $cUlNum   = & $tryParseCmp $cUl
+    $cPingNum = & $tryParseCmp $cPing
+    $cJitNum  = & $tryParseCmp $cJit
+    $pDlNum   = & $tryParseCmp $pDl
+    $pUlNum   = & $tryParseCmp $pUl
+    $pPingNum = & $tryParseCmp $pPing
+    $pJitNum  = & $tryParseCmp $pJit
+
+    $dDl   = if ($null -ne $cDlNum -and $null -ne $pDlNum) { [math]::Round(($cDlNum - $pDlNum), 2) } else { $null }
+    $dUl   = if ($null -ne $cUlNum -and $null -ne $pUlNum) { [math]::Round(($cUlNum - $pUlNum), 2) } else { $null }
+    $dPing = if ($null -ne $cPingNum -and $null -ne $pPingNum) { [math]::Round(($cPingNum - $pPingNum), 2) } else { $null }
+    $dJit  = if ($null -ne $cJitNum -and $null -ne $pJitNum) { [math]::Round(($cJitNum - $pJitNum), 2) } else { $null }
 
     $score = 0
     if ($null -ne $dDl) {
