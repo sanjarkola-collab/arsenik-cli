@@ -50,7 +50,7 @@ function global:Invoke-ArsenikOnIdle {
         }
 
         # Deferred HKCU User Env + PATH Sync (avoids synchronous Microsoft.Win32.Registry JIT on boot)
-        if (-not (Test-Path 'Function:\Sync-ArsenikUserEnv')) {
+        if (-not (Test-Path 'Function:\Sync-ArsenikUserEnv') -and -not [string]::IsNullOrWhiteSpace([string]$global:ArsenikProfileRoot)) {
             $envSyncPath = Join-Path $global:ArsenikProfileRoot 'profile.ps1'
             if ([System.IO.File]::Exists($envSyncPath)) { . $envSyncPath }
         }
@@ -132,7 +132,8 @@ function global:Invoke-ArsenikOnIdle {
                 } -ErrorAction SilentlyContinue
             } catch { $null = $_ }
             try {
-                $psrlMod = Get-Module -Name PSReadLine -ErrorAction SilentlyContinue | Select-Object -First 1
+                $psrlMods = @(Get-Module -Name PSReadLine -ErrorAction SilentlyContinue)
+                $psrlMod = if ($psrlMods.Count -gt 0) { $psrlMods[0] } else { $null }
                 if ($null -ne $psrlMod -and $psrlMod.Version -ge [version]'2.2.0') {
                     Set-PSReadLineOption -Colors @{ InlinePrediction = "$esc[38;2;86;95;137m" } -ErrorAction SilentlyContinue
                 }

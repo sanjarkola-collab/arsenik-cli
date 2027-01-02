@@ -1198,7 +1198,7 @@ function global:pingzero {
     }
     $res = Invoke-ArsenikPingZeroEngine -Count $Count -Quiet:$Json
     if ($Json) {
-        $rawTargets = if ($null -ne $res -and $null -ne $res.PSObject.Properties['Targets']) { @($res.Targets) } else { @() }
+        $rawTargets = @(if ($null -ne $res -and $null -ne $res.PSObject.Properties['Targets']) { $res.Targets })
         $mappedTargets = @(
             foreach ($row in $rawTargets) {
                 if ($null -eq $row) { continue }

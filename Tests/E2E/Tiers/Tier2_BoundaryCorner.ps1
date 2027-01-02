@@ -1420,4 +1420,75 @@ CatalogFile=test.cat
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W9_ALL_OK:True'
     }
+
+    It 'T2.45: Wave 10 regressions (driverguncelle 0/1 cat StrictMode, onidle null root & lazy import, media-yt IPv4-mapped IPv6/CGNAT SSRF guard)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            $root = $env:ARSENIK_TEST_ROOT
+            . (Join-Path $root 'Microsoft.PowerShell_profile.ps1')
+            . (Join-Path $root 'subsystems\core.ps1')
+            . (Join-Path $root 'subsystems\system.ps1')
+
+            # 1. driverguncelle with 0 and 1 .cat files under StrictMode (no PropertyNotFoundStrict on $dirCats.Count)
+            function global:Get-KaanUtilRoot { $null }
+            function global:Get-KaanProfileRoot { $null }
+            function global:Test-KaanProfileElevated { param([switch]$Quiet) $null = $Quiet; $false }
+            function global:Get-AuthenticodeSignature { param($LiteralPath, $ErrorAction) $null = $LiteralPath, $ErrorAction; [pscustomobject]@{ Status = 'Valid'; SignerCertificate = $null } }
+            $tmp0 = Join-Path ([IO.Path]::GetTempPath()) ('arsenik_w10_cat0_' + [guid]::NewGuid().ToString('N'))
+            $tmp1 = Join-Path ([IO.Path]::GetTempPath()) ('arsenik_w10_cat1_' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmp0, $tmp1 -Force | Out-Null
+            $cat0Ok = $false; $cat1Ok = $false
+            try {
+                "[Version]`r`nSignature=`"`$WINDOWS NT`$`"`r`n" | Set-Content -LiteralPath (Join-Path $tmp0 'nocat.inf') -Encoding ASCII
+                $out0 = (driverguncelle -DriversPath $tmp0 -Install -DryRun 6>&1 | Out-String)
+                $cat0Ok = ($out0 -match 'hicbir \.cat imza katalogu' -and $out0 -match 'Katalogla dogrulanamayan INF')
+
+                "[Version]`r`nSignature=`"`$WINDOWS NT`$`"`r`n" | Set-Content -LiteralPath (Join-Path $tmp1 'onecat.inf') -Encoding ASCII
+                Set-Content -LiteralPath (Join-Path $tmp1 'single.cat') -Value 'cat' -Encoding ASCII
+                function global:Test-FileCatalog {
+                    param($CatalogFilePath, $Path, [switch]$Detailed, $ErrorAction)
+                    $null = $CatalogFilePath, $Path, $Detailed, $ErrorAction
+                    [pscustomobject]@{ Status = 'Valid'; CatalogItems = @{ 'onecat.inf' = 'AAA' }; PathItems = @{ 'onecat.inf' = 'AAA' } }
+                }
+                $out1 = (driverguncelle -DriversPath $tmp1 -Install -DryRun 6>&1 | Out-String)
+                $cat1Ok = ($out1 -notmatch 'Katalogla dogrulanamayan INF')
+            } finally {
+                Remove-Item -LiteralPath $tmp0, $tmp1 -Recurse -Force -ErrorAction Ignore
+            }
+
+            # 2. Null Get-KaanProfileRoot fails cleanly (no StrictMode $subPath crash), then real root imports onidle
+            $nullRootOk = (-not [bool](Import-KaanProfileFunction -Name 'onidle'))
+            Remove-Item -Path 'Function:\Get-KaanProfileRoot' -ErrorAction SilentlyContinue
+            . (Join-Path $root 'subsystems\core.ps1')
+            $impOk = [bool](Import-KaanProfileFunction -Name 'onidle')
+            $hasFn = ($null -ne (Get-Command -Name 'Invoke-ArsenikOnIdle' -ErrorAction SilentlyContinue))
+            $onIdleNullOk = $false
+            $origProfRoot = Get-Variable -Name 'ArsenikProfileRoot' -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+            try {
+                Set-Variable -Name 'ArsenikProfileRoot' -Scope Global -Value $null
+                Invoke-ArsenikOnIdle -SecretRx 'test'
+                $onIdleNullOk = $true
+            } catch {
+                $onIdleNullOk = $false
+            } finally {
+                Set-Variable -Name 'ArsenikProfileRoot' -Scope Global -Value $origProfRoot
+            }
+
+            # 3. Local media-yt.ps1 rejects IPv4-mapped IPv6, ::, and CGNAT 100.64.0.1
+            $mediaOk = $true
+            $mediaPath = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\local\media-yt.ps1'
+            if (Test-Path -LiteralPath $mediaPath -PathType Leaf) {
+                . $mediaPath
+                foreach ($badUrl in @('http://[::ffff:192.168.1.1]/x', 'http://[::ffff:169.254.169.254]/x', 'http://[::]/x', 'http://100.64.0.1/x')) {
+                    $mOut = (ytd $badUrl 6>&1 | Out-String)
+                    if ($mOut -notmatch 'reddedildi') { $mediaOk = $false }
+                }
+            }
+
+            Write-Output ("W10_ALL_OK:{0}|cat0={1}|cat1={2}|nullRoot={3}|imp={4}|fn={5}|null={6}|media={7}" -f ($cat0Ok -and $cat1Ok -and $nullRootOk -and $impOk -and $hasFn -and $onIdleNullOk -and $mediaOk), $cat0Ok, $cat1Ok, $nullRootOk, $impOk, $hasFn, $onIdleNullOk, $mediaOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W10_ALL_OK:True'
+    }
 }
