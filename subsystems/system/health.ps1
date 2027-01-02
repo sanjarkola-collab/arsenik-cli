@@ -232,7 +232,7 @@ function global:driverguncelle {
                 }
                 foreach ($inf in $infFiles) {
                     $dKey = $inf.DirectoryName.TrimEnd('\').ToLowerInvariant()
-                    $dirCats = if ($validCatsByDir.ContainsKey($dKey)) { @($validCatsByDir[$dKey]) } else { @() }
+                    $dirCats = @(if ($validCatsByDir.ContainsKey($dKey)) { $validCatsByDir[$dKey] })
                     $infText = try { [System.IO.File]::ReadAllText($inf.FullName) } catch { '' }
                     $catMatches = [regex]::Matches($infText, '^\s*CatalogFile(?:\.NTamd64(?:\.[^\s=]+)?|\.NTx86(?:\.[^\s=]+)?|\.NTarm64(?:\.[^\s=]+)?|\.NT)?\s*=\s*"?([^"\r\n;]+)"?', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Multiline -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                     $infCovered = $false
@@ -1030,7 +1030,7 @@ function global:durum {
     $cpu = Get-CimInstance Win32_Processor -Property Name, LoadPercentage -ErrorAction SilentlyContinue | Select-Object -First 1
     $gpus = @(Get-CimInstance Win32_VideoController -Property Name -ErrorAction SilentlyContinue | Where-Object { $null -ne $_ -and $null -ne $_.PSObject.Properties['Name'] -and -not [string]::IsNullOrWhiteSpace([string]$_.Name) })
     $physGpus = @($gpus | Where-Object { -not [regex]::IsMatch([string]$_.Name, 'Microsoft Basic|Remote Desktop|Parsec|Hyper-V|Virtual', 'IgnoreCase, CultureInvariant') })
-    $gpuNames = if ($physGpus.Count -gt 0) { @($physGpus | ForEach-Object { ([string]$_.Name).Trim() }) } else { @($gpus | ForEach-Object { ([string]$_.Name).Trim() }) }
+    $gpuNames = @(if ($physGpus.Count -gt 0) { $physGpus | ForEach-Object { ([string]$_.Name).Trim() } } else { $gpus | ForEach-Object { ([string]$_.Name).Trim() } })
     $gpuDisplay = ($gpuNames | Select-Object -Unique) -join ' + '
 
     $osCaption = if ($null -ne $os -and $null -ne $os.PSObject.Properties['Caption']) { [string]$os.Caption } else { 'Windows' }

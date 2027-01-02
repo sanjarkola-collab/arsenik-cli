@@ -272,6 +272,10 @@ function global:Import-KaanProfileFunction {
         }
         if (-not $global:ArsenikLoadedSubsystems.ContainsKey($subKey)) {
             $root = Get-KaanProfileRoot
+            if ([string]::IsNullOrWhiteSpace([string]$root)) {
+                Write-Host "  [HATA] Arsenik profil kok dizini belirlenemedi ('$subKey')." -ForegroundColor Red
+                return $false
+            }
             $subsystemsDir = Join-Path $root 'subsystems'
             $subPath = Join-Path $subsystemsDir ($subKey + '.ps1')
             if (-not (Test-Path -LiteralPath $subPath -PathType Leaf)) {
@@ -316,7 +320,7 @@ function global:Import-KaanProfileFunction {
     }
 
     # 2. Check if $Name matches a known Arsenik subsystem
-    $knownSubsystems = @('core', 'system', 'network', 'tools', 'help', 'ui')
+    $knownSubsystems = @('core', 'system', 'network', 'tools', 'help', 'ui', 'onidle')
     $nameLower = $Name.Trim().Replace('ı', 'i').Replace('İ', 'i').Replace('I', 'i').Replace('ç', 'c').Replace('Ç', 'c').Replace('ş', 's').Replace('Ş', 's').Replace('ğ', 'g').Replace('Ğ', 'g').Replace('ö', 'o').Replace('Ö', 'o').Replace('ü', 'u').Replace('Ü', 'u').ToLowerInvariant()
     if ($knownSubsystems -contains $nameLower) {
         return (Import-KaanProfileFunction -Subsystem $nameLower)
@@ -342,6 +346,7 @@ function global:Import-KaanProfileFunction {
         'waveform'='network'; 'waveform-cli'='network'; 'waveform-test'='network';
         'dpi'='network'; 'dpi-durum'='network'; 'sansur-tara'='network'; 'dpi-tara'='network'; 'dpi-baslat'='network'; 'dpi-durdur'='network';
         'arsenik-eklenti'='tools'; 'get-arseniklocalplugin'='tools'; 'invoke-arseniklocalpluginload'='tools';
+        'Invoke-ArsenikOnIdle'='onidle';
         'yardim'='help'
     }
 
@@ -646,7 +651,7 @@ function global:arsenik-doktor {
 
     $isAdmin = Test-KaanProfileElevated -Quiet
     $loadedDict = if (Test-Path -LiteralPath 'Variable:global:ArsenikLoadedSubsystems') { (Get-Variable -Name 'ArsenikLoadedSubsystems' -Scope Global -ValueOnly -ErrorAction SilentlyContinue) } else { $null }
-    $loadedKeys = @(if ($loadedDict -and $loadedDict.Count -gt 0) { $loadedDict.Keys | Sort-Object })
+    $loadedKeys = @(if ($loadedDict -is [System.Collections.IDictionary] -and $loadedDict.Count -gt 0) { $loadedDict.Keys | Sort-Object })
     $loadedMods = if ($loadedKeys.Count -gt 0) { $loadedKeys -join ', ' } else { '(henuz yok)' }
 
     $traceList = @(if (Test-Path -LiteralPath 'Variable:global:ArsenikProfileTrace') { (Get-Variable -Name 'ArsenikProfileTrace' -Scope Global -ValueOnly -ErrorAction SilentlyContinue) })
@@ -1066,7 +1071,7 @@ function global:git-ozet {
                 return @{ ExitCode = -1; Lines = @() }
             }
             try { $null = $errTask.Wait(1000) } catch { $null = $_ }
-            $lines = if ([string]::IsNullOrEmpty($outText)) { @() } else { @($outText -split '\r?\n') }
+            $lines = @(if (-not [string]::IsNullOrEmpty($outText)) { $outText -split '\r?\n' })
             return @{ ExitCode = [int]$p.ExitCode; Lines = $lines }
         } catch {
             return @{ ExitCode = -1; Lines = @() }
