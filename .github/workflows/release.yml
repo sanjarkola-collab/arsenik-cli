@@ -83,6 +83,19 @@ jobs:
             exit 1
           }
 
+      - name: Test Installer and Dual-Engine Profile Load
+        shell: pwsh
+        run: |
+          & .\Install-ArsenikProfile.ps1 -DryRun
+          & .\Install-ArsenikProfile.ps1 -NoBackup -Confirm:$false
+          $myDocs = [Environment]::GetFolderPath('MyDocuments')
+          $ps5Prof = Join-Path $myDocs 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'
+          $ps7Prof = Join-Path $myDocs 'PowerShell\Microsoft.PowerShell_profile.ps1'
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -Command "& { . '$ps5Prof'; yardim | Out-Null; arsenik-doktor | Out-Null }"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & pwsh.exe -NoLogo -NoProfile -NonInteractive -Command "& { [System.Threading.Thread]::CurrentThread.CurrentCulture = 'tr-TR'; . '$ps7Prof'; yardim | Out-Null; arsenik-doktor | Out-Null; reload-profile }"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Run Adversarial Verification Suite (M1)
         shell: powershell
         run: |

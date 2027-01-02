@@ -50,9 +50,10 @@ if ($Engine -eq 'Both') {
     $p7Exit = $LASTEXITCODE
     $p7Result | Out-Host
 
-    $totalFails = $p51Exit + $p7Exit
+    $anyFailed = ($p51Exit -ne 0 -or $p7Exit -ne 0)
+    $totalFails = [math]::Abs($p51Exit) + [math]::Abs($p7Exit)
     Write-Host "`n==========================================================================" -ForegroundColor Cyan
-    Write-Host (' [DUAL-ENGINE SUMMARY] PS 5.1 Exit: {0} | PS 7 Exit: {1} | Total Failed: {2}' -f $p51Exit, $p7Exit, $totalFails) -ForegroundColor $(if ($totalFails -eq 0) { 'Green' } else { 'Red' })
+    Write-Host (' [DUAL-ENGINE SUMMARY] PS 5.1 Exit: {0} | PS 7 Exit: {1} | Total Failed: {2}' -f $p51Exit, $p7Exit, $totalFails) -ForegroundColor $(if (-not $anyFailed) { 'Green' } else { 'Red' })
     Write-Host "==========================================================================" -ForegroundColor Cyan
     if ($PassThru) {
         return [PSCustomObject]@{
@@ -60,7 +61,7 @@ if ($Engine -eq 'Both') {
             PS51Exit  = $p51Exit
             PS7Exit   = $p7Exit
             Failed    = $totalFails
-            Succeeded = ($totalFails -eq 0)
+            Succeeded = (-not $anyFailed)
         }
     }
     exit $(if ($totalFails -gt 255) { 255 } else { $totalFails })

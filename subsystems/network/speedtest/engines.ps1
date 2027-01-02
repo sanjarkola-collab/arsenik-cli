@@ -71,13 +71,13 @@ function global:Invoke-KaanProfileCloudflareSpeed {
         $values = $null
         if ($Response.Headers.TryGetValues('Server-Timing', [ref]$values)) {
             $joined = ($values -join ', ')
-            $reqDur = [regex]::Match($joined, '(?i)cfReq(?:uest)?Dur(?:ation)?;[^,]*?dur=([0-9.]+)')
+            $reqDur = [regex]::Match($joined, 'cfReq(?:uest)?Dur(?:ation)?;[^,]*?dur=([0-9.]+)', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
             if ($reqDur.Success) {
                 $v = [double]$reqDur.Groups[1].Value
                 if ($v -gt 0.01) { return $v }
             }
             $speedSum = 0.0
-            foreach ($m in [regex]::Matches($joined, '(?i)cfSpeed[^,;]*;[^,]*?dur=([0-9.]+)')) {
+            foreach ($m in [regex]::Matches($joined, 'cfSpeed[^,;]*;[^,]*?dur=([0-9.]+)', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))) {
                 $speedSum += [double]$m.Groups[1].Value
             }
             if ($speedSum -gt 0.01) { return $speedSum }
@@ -879,6 +879,7 @@ function global:Invoke-ArsenikLibreSpeedEngine {
             }
             $outText = try { $outTask.GetAwaiter().GetResult() } catch { '' }
             $null = try { $errTask.GetAwaiter().GetResult() } catch { '' }
+            if ($proc.ExitCode -ne 0) { return $null }
         }
     } catch {
         Write-KaanProfileTrace -Scope 'LibreSpeed' -Message "LibreSpeed CLI hatasi: $($_.Exception.Message)"
@@ -1173,7 +1174,10 @@ function global:Invoke-ArsenikPingZeroEngine {
                     $tcpClient = [System.Net.Sockets.TcpClient]::new()
                     $swTcp = [System.Diagnostics.Stopwatch]::StartNew()
                     $cTask = $tcpClient.ConnectAsync($row.Address, 443)
-                    $null = $cTask.ContinueWith({ param($t) $null = $t.Exception }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted)
+                    if (-not ('ArsenikTaskFaultObserver' -as [type])) {
+                        Add-Type -TypeDefinition 'using System.Threading.Tasks; public static class ArsenikTaskFaultObserver { public static void Observe(Task task) { if (task != null) { task.ContinueWith(delegate(Task t) { var ignored = t.Exception; if (ignored != null) { } }, TaskContinuationOptions.OnlyOnFaulted); } } }' -ErrorAction SilentlyContinue
+                    }
+                    if ('ArsenikTaskFaultObserver' -as [type]) { [ArsenikTaskFaultObserver]::Observe($cTask) }
                     if ($cTask.Wait(600) -and $tcpClient.Connected) {
                         $swTcp.Stop()
                         $tcpSamples.Add([math]::Round($swTcp.Elapsed.TotalMilliseconds, 1))

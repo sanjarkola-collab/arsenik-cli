@@ -25,15 +25,23 @@ function Measure-ProcessExecution {
     $psi.CreateNoWindow = $true
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $stdout = $proc.StandardOutput.ReadToEnd()
-    $proc.WaitForExit()
-    $sw.Stop()
-
-    return [PSCustomObject]@{
-        TotalWallClockMs = $sw.ElapsedMilliseconds
-        ExitCode         = $proc.ExitCode
-        Output           = $stdout.Trim()
+    $proc = $null
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $sw.Stop()
+        $stdout = $outTask.GetAwaiter().GetResult()
+        $stderr = $errTask.GetAwaiter().GetResult()
+        return [PSCustomObject]@{
+            TotalWallClockMs = $sw.ElapsedMilliseconds
+            ExitCode         = $proc.ExitCode
+            Output           = $stdout.Trim()
+            ErrorOutput      = $stderr.Trim()
+        }
+    } finally {
+        if ($proc -is [System.IDisposable]) { $proc.Dispose() }
     }
 }
 
@@ -63,10 +71,12 @@ for ($i = 1; $i -le $Iterations; $i++) {
     $resLoaded = Measure-ProcessExecution -FilePath 'powershell.exe' -Arguments '-NoLogo -NonInteractive -InputFormat Text -Command exit'
     $ps5LoadedRuns += $resLoaded.TotalWallClockMs
 
-    # C. In-process profile sourcing stopwatch
-    $inProcCmd = ('$sw = [System.Diagnostics.Stopwatch]::StartNew(); . "{0}"; $sw.Stop(); Write-Host $sw.ElapsedMilliseconds' -f $profilePS5)
-    $resInProc = Measure-ProcessExecution -FilePath 'powershell.exe' -Arguments ('-NoLogo -NoProfile -NonInteractive -InputFormat Text -Command "' + $inProcCmd + '"')
-    if ($resInProc.Output -match '\d+') {
+    # C. In-process profile sourcing stopwatch (EncodedCommand avoids nested-quote breakage for paths with spaces)
+    $escPS5 = $profilePS5.Replace("'", "''")
+    $inProcCmd = "`$sw = [System.Diagnostics.Stopwatch]::StartNew(); . '$escPS5'; `$sw.Stop(); Write-Host `$sw.ElapsedMilliseconds"
+    $inProcEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inProcCmd))
+    $resInProc = Measure-ProcessExecution -FilePath 'powershell.exe' -Arguments ('-NoLogo -NoProfile -NonInteractive -InputFormat Text -EncodedCommand ' + $inProcEnc)
+    if ($resInProc.ExitCode -eq 0 -and $resInProc.Output -match '\d+') {
         $ps5InProcRuns += [int]($matches[0])
     }
 
@@ -96,10 +106,12 @@ for ($i = 1; $i -le $Iterations; $i++) {
     $resLoaded = Measure-ProcessExecution -FilePath 'pwsh.exe' -Arguments '-NoLogo -NonInteractive -Command exit'
     $ps7LoadedRuns += $resLoaded.TotalWallClockMs
 
-    # C. In-process profile sourcing stopwatch
-    $inProcCmd = ('$sw = [System.Diagnostics.Stopwatch]::StartNew(); . "{0}"; $sw.Stop(); Write-Host $sw.ElapsedMilliseconds' -f $profilePS7)
-    $resInProc = Measure-ProcessExecution -FilePath 'pwsh.exe' -Arguments ('-NoLogo -NoProfile -NonInteractive -Command "' + $inProcCmd + '"')
-    if ($resInProc.Output -match '\d+') {
+    # C. In-process profile sourcing stopwatch (EncodedCommand avoids nested-quote breakage for paths with spaces)
+    $escPS7 = $profilePS7.Replace("'", "''")
+    $inProcCmd = "`$sw = [System.Diagnostics.Stopwatch]::StartNew(); . '$escPS7'; `$sw.Stop(); Write-Host `$sw.ElapsedMilliseconds"
+    $inProcEnc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($inProcCmd))
+    $resInProc = Measure-ProcessExecution -FilePath 'pwsh.exe' -Arguments ('-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + $inProcEnc)
+    if ($resInProc.ExitCode -eq 0 -and $resInProc.Output -match '\d+') {
         $ps7InProcRuns += [int]($matches[0])
     }
 
@@ -120,6 +132,7 @@ function Get-BenchmarkStats {
     $maxInProc = ($InProc | Measure-Object -Maximum).Maximum
     $netOverhead = $avgLoaded - $avgBase
 
+    $hasValidSamples = ($Base.Count -eq $Iterations -and $Loaded.Count -eq $Iterations -and $InProc.Count -eq $Iterations -and $avgInProc -gt 0)
     return [PSCustomObject]@{
         Platform        = $Platform
         AvgBaselineMs   = [math]::Round($avgBase, 1)
@@ -131,7 +144,7 @@ function Get-BenchmarkStats {
         MinInProcMs     = $minInProc
         MaxInProcMs     = $maxInProc
         TargetSlaMs     = 200
-        SlaStatus       = if ($netOverhead -lt 200 -and $avgInProc -lt 200) { 'PASS' } else { 'FAIL' }
+        SlaStatus       = if ($hasValidSamples -and $netOverhead -lt 200 -and $avgInProc -lt 200) { 'PASS' } else { 'FAIL' }
     }
 }
 

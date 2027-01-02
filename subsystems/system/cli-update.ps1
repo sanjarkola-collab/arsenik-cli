@@ -158,7 +158,9 @@ function global:Invoke-ArsenikDeElevatedCliProcess {
     } else {
         $exePart = & $escapeBatchArg $FilePath
         $argParts = @($ArgumentList | ForEach-Object { & $escapeBatchArg ([string]$_) })
-        $invLine = if ($argParts.Count -gt 0) { $exePart + ' ' + ($argParts -join ' ') } else { $exePart }
+        $isBatchTarget = ([string]::Equals([System.IO.Path]::GetExtension($FilePath), '.cmd', [StringComparison]::OrdinalIgnoreCase) -or [string]::Equals([System.IO.Path]::GetExtension($FilePath), '.bat', [StringComparison]::OrdinalIgnoreCase))
+        $coreInv = if ($argParts.Count -gt 0) { $exePart + ' ' + ($argParts -join ' ') } else { $exePart }
+        $invLine = if ($isBatchTarget) { 'call ' + $coreInv } else { $coreInv }
     }
 
     $outEsc = $outFile.Replace('%', '%%')
@@ -1378,7 +1380,12 @@ function global:cliguncelle {
             [bool](Test-KaanProfileElevated -Quiet)
         } else {
             try {
-                ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+                $winId = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+                try {
+                    ([Security.Principal.WindowsPrincipal]$winId).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+                } finally {
+                    if ($winId -is [System.IDisposable]) { $winId.Dispose() }
+                }
             } catch { $false }
         }
         $updatedCount = @($cliResults | Where-Object { $_.Status -eq 'Basarili' }).Count

@@ -335,7 +335,7 @@ function global:Import-KaanProfileFunction {
         'cliguncelle'='system'; 'cli-guncelle'='system'; 'cligüncelle'='system';
         'donanim-guncelle'='system'; 'donanım-güncelle'='system'; 'driverguncelle'='system'; 'driver-liste'='system'; 'sistem-saglik'='system'; 'sistem-sağlık'='system';
         'otokapat'='system'; 'iptalkapat'='system'; 'temizle'='system'; 'wau'='system';
-        'bufferbloat'='network'; 'hiz-capraz'='network'; 'hizcapraz'='network'; '-hiz-capraz'='network'; 'speedtest'='network'; 'librespeed'='network'; 'pingzero'='network';
+        'bufferbloat'='network'; 'hiz-capraz'='network'; 'hiz-profil'='network'; 'hizcapraz'='network'; '-hiz-capraz'='network'; 'speedtest'='network'; 'librespeed'='network'; 'pingzero'='network';
         'fast'='network'; 'dnstest'='network'; 'dns-test'='network'; 'dnsleak'='network'; 'dns'='network'; 'dnsleaktest'='network'; 'flushdns'='network'; 'dns-temizle'='network'; 'nextdns-durum'='network';
         'ports'='network'; 'portlar'='network'; 'acik-portlar'='network'; 'suphe'='network'; 'killport'='network'; 'findport'='network';
         'myip'='network'; 'benim-ip'='network';
@@ -850,17 +850,23 @@ function global:profil-bench {
     }
 
     if ($profScript) {
-        $escapedProf = $profScript.Replace("'", "''")
-        $probeCode = "`$sw=[Diagnostics.Stopwatch]::StartNew(); . '$escapedProf'; `$sw.Stop(); [Console]::WriteLine([math]::Round(`$sw.Elapsed.TotalMilliseconds, 2).ToString([Globalization.CultureInfo]::InvariantCulture))"
-        $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode))
-        for ($i = 0; $i -lt $Iterations; $i++) {
-            try {
-                $outLine = (& $hostExe -NoLogo -NoProfile -NonInteractive -EncodedCommand $enc 2>$null | Select-Object -Last 1)
-                $msVal = 0.0
-                if ([double]::TryParse(([string]$outLine).Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$msVal)) {
-                    $samples.Add($msVal)
-                }
-            } catch { $null = $_ }
+        $hadBenchExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+        $prevBenchExit = if ($hadBenchExit) { $global:LASTEXITCODE } else { $null }
+        try {
+            $escapedProf = $profScript.Replace("'", "''")
+            $probeCode = "`$sw=[Diagnostics.Stopwatch]::StartNew(); . '$escapedProf'; `$sw.Stop(); [Console]::WriteLine([math]::Round(`$sw.Elapsed.TotalMilliseconds, 2).ToString([Globalization.CultureInfo]::InvariantCulture))"
+            $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode))
+            for ($i = 0; $i -lt $Iterations; $i++) {
+                try {
+                    $outLine = (& $hostExe -NoLogo -NoProfile -NonInteractive -EncodedCommand $enc 2>$null | Select-Object -Last 1)
+                    $msVal = 0.0
+                    if ([double]::TryParse(([string]$outLine).Trim(), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$msVal)) {
+                        $samples.Add($msVal)
+                    }
+                } catch { $null = $_ }
+            }
+        } finally {
+            if ($hadBenchExit) { $global:LASTEXITCODE = $prevBenchExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore }
         }
     }
 
@@ -1019,12 +1025,13 @@ function global:git-ozet {
         [switch]$Json
     )
 
-    $gitCmd = Get-Command git.exe, git -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $gitCmd) {
+    $gitCmds = @(Get-Command git.exe, git -ErrorAction SilentlyContinue)
+    if ($gitCmds.Count -eq 0) {
         if ($Json) { return ([ordered]@{ InGitRepo = $false; Error = 'git bulunamadi' } | ConvertTo-Json -Depth 3) }
         Write-Warning 'git bulunamadi.'
         return
     }
+    $gitCmd = $gitCmds[0]
 
     $locInfo = $ExecutionContext.SessionState.Path.CurrentLocation
     if ($locInfo.Provider.Name -ne 'FileSystem' -or [string]::IsNullOrWhiteSpace($locInfo.ProviderPath)) {
@@ -1034,51 +1041,76 @@ function global:git-ozet {
     }
     $cwd = $locInfo.ProviderPath
 
-    $hadLastExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
-    $savedLastExit = if ($hadLastExit) { $global:LASTEXITCODE } else { $null }
-    $repoRoot = ''
-    try {
-        $rootLines = @(& $gitCmd.Source -C $cwd rev-parse --show-toplevel 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $rootLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$rootLines[0])) {
-            $repoRoot = ([string]$rootLines[0]).Trim()
+    $invokeGit = {
+        param([string]$WorkDir, [string]$GitArgs)
+        $p = $null
+        try {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $gitCmd.Source
+            $psi.Arguments = $GitArgs
+            $psi.WorkingDirectory = $WorkDir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+            $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+            $p = [System.Diagnostics.Process]::Start($psi)
+            if ($null -eq $p) {
+                return @{ ExitCode = -1; Lines = @() }
+            }
+            $errTask = $p.StandardError.ReadToEndAsync()
+            $outText = $p.StandardOutput.ReadToEnd()
+            if (-not $p.WaitForExit(5000)) {
+                try { $p.Kill() } catch { $null = $_ }
+                return @{ ExitCode = -1; Lines = @() }
+            }
+            try { $null = $errTask.Wait(1000) } catch { $null = $_ }
+            $lines = if ([string]::IsNullOrEmpty($outText)) { @() } else { @($outText -split '\r?\n') }
+            return @{ ExitCode = [int]$p.ExitCode; Lines = $lines }
+        } catch {
+            return @{ ExitCode = -1; Lines = @() }
+        } finally {
+            if ($p -is [System.IDisposable]) { $p.Dispose() }
         }
-    } catch { $null = $_ }
+    }
+
+    $repoRoot = ''
+    $rootRes = & $invokeGit $cwd 'rev-parse --show-toplevel'
+    if ($rootRes.ExitCode -eq 0 -and $rootRes.Lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$rootRes.Lines[0])) {
+        $repoRoot = ([string]$rootRes.Lines[0]).Trim()
+    }
 
     if ([string]::IsNullOrWhiteSpace($repoRoot)) {
-        if ($hadLastExit) { $global:LASTEXITCODE = $savedLastExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue }
         if ($Json) { return ([ordered]@{ InGitRepo = $false; RepoRoot = $null } | ConvertTo-Json -Depth 3) }
         Write-Host '  [!] Mevcut dizin bir Git deposu degil.' -ForegroundColor Yellow
         return
     }
     $branch = ''
-    try {
-        $brLines = @(& $gitCmd.Source -C $repoRoot rev-parse --abbrev-ref HEAD 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $brLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$brLines[0])) {
-            $branch = ([string]$brLines[0]).Trim()
-        }
-    } catch { $null = $_ }
+    $brRes = & $invokeGit $repoRoot 'rev-parse --abbrev-ref HEAD'
+    if ($brRes.ExitCode -eq 0 -and $brRes.Lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$brRes.Lines[0])) {
+        $branch = ([string]$brRes.Lines[0]).Trim()
+    }
     $upstream = ''
     $ahead = 0
     $behind = 0
-    try {
-        $upLines = @(& $gitCmd.Source -C $repoRoot rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $upLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$upLines[0])) {
-            $upstream = ([string]$upLines[0]).Trim()
-            $abLines = @(& $gitCmd.Source -C $repoRoot rev-list --left-right --count 'HEAD...@{u}' 2>$null)
-            if ($LASTEXITCODE -eq 0 -and $abLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$abLines[0])) {
-                $parts = ([string]$abLines[0]).Trim() -split '\s+'
-                if ($parts.Count -ge 2) {
-                    $null = [int]::TryParse($parts[0], [ref]$ahead)
-                    $null = [int]::TryParse($parts[1], [ref]$behind)
-                }
+    $upRes = & $invokeGit $repoRoot 'rev-parse --abbrev-ref --symbolic-full-name @{u}'
+    if ($upRes.ExitCode -eq 0 -and $upRes.Lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$upRes.Lines[0])) {
+        $upstream = ([string]$upRes.Lines[0]).Trim()
+        $abRes = & $invokeGit $repoRoot 'rev-list --left-right --count HEAD...@{u}'
+        if ($abRes.ExitCode -eq 0 -and $abRes.Lines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$abRes.Lines[0])) {
+            $parts = ([string]$abRes.Lines[0]).Trim() -split '\s+'
+            if ($parts.Count -ge 2) {
+                $null = [int]::TryParse($parts[0], [ref]$ahead)
+                $null = [int]::TryParse($parts[1], [ref]$behind)
             }
         }
-    } catch { $null = $_ }
+    }
 
     $staged = 0; $modified = 0; $untracked = 0
-    try {
-        $statusLines = @(& $gitCmd.Source -C $repoRoot status --porcelain 2>$null)
-        foreach ($sl in $statusLines) {
+    $statusRes = & $invokeGit $repoRoot 'status --porcelain'
+    if ($statusRes.ExitCode -eq 0) {
+        foreach ($sl in $statusRes.Lines) {
             if ([string]::IsNullOrEmpty($sl) -or $sl.Length -lt 2) { continue }
             $x = $sl[0]; $y = $sl[1]
             if ($x -eq '?' -and $y -eq '?') { $untracked++ }
@@ -1087,13 +1119,13 @@ function global:git-ozet {
                 if ($y -ne ' ') { $modified++ }
             }
         }
-    } catch { $null = $_ }
+    }
 
     $recent = @()
-    try {
-        $recent = @(& $gitCmd.Source -C $repoRoot log --oneline -n 3 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
-    } catch { $null = $_ }
-    if ($hadLastExit) { $global:LASTEXITCODE = $savedLastExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction SilentlyContinue }
+    $logRes = & $invokeGit $repoRoot 'log --oneline -n 3'
+    if ($logRes.ExitCode -eq 0) {
+        $recent = @($logRes.Lines | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    }
 
     $payload = [ordered]@{
         InGitRepo     = $true

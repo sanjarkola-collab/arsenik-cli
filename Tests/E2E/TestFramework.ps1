@@ -319,20 +319,24 @@ function global:Invoke-InCleanShell {
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
 
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $stdOutTask = $proc.StandardOutput.ReadToEndAsync()
-    $stdErrTask = $proc.StandardError.ReadToEndAsync()
+    $proc = $null
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdOutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stdErrTask = $proc.StandardError.ReadToEndAsync()
 
-    $exited = $proc.WaitForExit($TimeoutMs)
-    if (-not $exited) {
-        try { $proc.Kill() } catch { $null = $_ }
-        throw [System.TimeoutException]::new(('Clean shell execution timed out after {0} ms' -f $TimeoutMs))
+        $exited = $proc.WaitForExit($TimeoutMs)
+        if (-not $exited) {
+            try { $proc.Kill() } catch { $null = $_ }
+            throw [System.TimeoutException]::new(('Clean shell execution timed out after {0} ms' -f $TimeoutMs))
+        }
+
+        $stdout = $stdOutTask.GetAwaiter().GetResult()
+        $stderr = $stdErrTask.GetAwaiter().GetResult()
+        $exitCode = $proc.ExitCode
+    } finally {
+        if ($proc -is [System.IDisposable]) { $proc.Dispose() }
     }
-
-    $stdout = $stdOutTask.GetAwaiter().GetResult()
-    $stderr = $stdErrTask.GetAwaiter().GetResult()
-    $exitCode = $proc.ExitCode
-    $proc.Dispose()
 
     return [PSCustomObject]@{
         ExitCode = $exitCode
