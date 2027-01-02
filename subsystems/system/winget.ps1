@@ -110,7 +110,8 @@ function global:Get-ArsenikWingetUpgradeList {
         }
     } catch { $null = $_ }
 
-    $processHints = @{
+    $processHints = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $rawHints = @{
         'Google.Chrome'            = @('chrome')
         'Microsoft.VisualStudioCode' = @('code')
         'Discord.Discord'          = @('discord')
@@ -122,6 +123,7 @@ function global:Get-ArsenikWingetUpgradeList {
         'Telegram.TelegramDesktop' = @('telegram')
         'WhatsApp.WhatsApp'        = @('whatsapp')
     }
+    foreach ($hk in $rawHints.Keys) { $processHints[$hk] = $rawHints[$hk] }
 
     $packages = [System.Collections.Generic.List[PSCustomObject]]::new()
     $rawItems = [System.Collections.Generic.List[PSCustomObject]]::new()
@@ -564,7 +566,7 @@ function global:guncelle {
                 }
                 Write-Host "  -> Yonetici yetkileriyle yeni PowerShell oturumu aciliyor..." -ForegroundColor Green
                 $upArgs = @()
-                if ($Id) { $upArgs += $Id }
+                if ($Id) { $upArgs += @('-Id', $Id) }
                 if ($Full) { $upArgs += '-Full' }
                 if ($IncludeUnknown) { $upArgs += '-IncludeUnknown' }
                 if ($Source) { $upArgs += @('-Source', $Source) }
@@ -1010,7 +1012,12 @@ function global:wau {
             $cmdArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encodedCmd"
             $taskAction = New-ScheduledTaskAction -Execute $psExe -Argument $cmdArgs
             $trigger = New-ScheduledTaskTrigger -Daily -At 12:00
-            $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+            $winId = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+            try {
+                $principal = New-ScheduledTaskPrincipal -UserId $winId.Name -LogonType Interactive -RunLevel Limited
+            } finally {
+                if ($winId -is [System.IDisposable]) { $winId.Dispose() }
+            }
             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
             Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
             Write-Host "  [OK] Gunluk Winget otomatik guncelleme aktif edildi (Her gun 12:00, Limited yetki)." -ForegroundColor Green

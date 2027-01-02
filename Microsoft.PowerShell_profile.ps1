@@ -175,7 +175,7 @@ function global:fz {
     }
     $fdExe = Get-Variable -Name 'ArsenikFdExe' -Scope Script -ValueOnly -ErrorAction Ignore
     $items = if ($fdExe) {
-        & $fdExe --hidden --exclude .git --max-depth 5 . $Path
+        & $fdExe --hidden --exclude .git --max-depth 5 . -- $Path
     } else {
         Get-ChildItem -LiteralPath $Path -Recurse -Depth 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
     }
@@ -265,6 +265,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
             # Deferred ServicePointManager Tuning (avoids synchronous System.Net JIT on startup)
             if ($PSVersionTable.PSVersion.Major -le 5) {
                 try {
+                    try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 -bor 3072 } catch { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 }
                     if ([System.Net.ServicePointManager]::DefaultConnectionLimit -lt 32) {
                         [System.Net.ServicePointManager]::DefaultConnectionLimit = 32
                     }
@@ -299,7 +300,7 @@ if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
                     Set-PSReadLineOption -AddToHistoryHandler {
                         param([string]$line)
                         if ([string]::IsNullOrWhiteSpace($line)) { return $false }
-                        $secretRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?i:Authorization:\s*(?:Bearer|Basic)\s+\S+)|(?i:(?:-|--)(?:password|passwd|pwd|token|api[-_]?key|secret)\s+\S+)|://[^:/\s]+:[^@/\s]+@|(?i:(?:password|apikey|api[-_]?key|secret|token)\s*[:=]\s*\S+)|(?i:ConvertTo-SecureString\s+.*-AsPlainText))'
+                        $secretRx = '(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|(?i:Authorization\s*:\s*(?:Bearer|Basic)\s+\S+)|(?i:(?:-|--)(?:password|passwd|pwd|token|api[-_]?key|secret)\s+\S+)|://[^:/\s]+:[^@/\s]+@|(?i:(?:password|apikey|api[-_]?key|openrouter_api_key|secret|token)\s*[:=]\s*\S+)|(?i:ConvertTo-SecureString\s+.*-AsPlainText))'
                         return (-not [regex]::IsMatch($line, $secretRx, [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                     } -ErrorAction Stop
                 } catch { $null = $_ }
@@ -1069,6 +1070,17 @@ function global:reload-profile {
         if ([System.IO.File]::Exists($envSync)) { . $envSync }
     }
     if (Test-Path 'Function:\Sync-ArsenikUserEnv') { Sync-ArsenikUserEnv }
-    if (-not [string]::IsNullOrWhiteSpace($PROFILE) -and [System.IO.File]::Exists($PROFILE)) { . $PROFILE }
-    Write-Host '  [OK] Arsenik profili, env degiskenleri ve alt sistemler yeniden yuklendi.' -ForegroundColor Green
+    $reloadTarget = if (-not [string]::IsNullOrWhiteSpace($PROFILE) -and [System.IO.File]::Exists($PROFILE)) {
+        $PROFILE
+    } elseif ($profDir -and [System.IO.File]::Exists((Join-Path $profDir 'Microsoft.PowerShell_profile.ps1'))) {
+        Join-Path $profDir 'Microsoft.PowerShell_profile.ps1'
+    } else {
+        $null
+    }
+    if ($reloadTarget) {
+        . $reloadTarget
+        Write-Host '  [OK] Arsenik profili, env degiskenleri ve alt sistemler yeniden yuklendi.' -ForegroundColor Green
+    } else {
+        Write-Warning 'reload-profile: Yuklenecek profil dosyasi bulunamadi.'
+    }
 }

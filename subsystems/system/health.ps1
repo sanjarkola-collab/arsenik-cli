@@ -234,7 +234,7 @@ function global:driverguncelle {
                     $dKey = $inf.DirectoryName.TrimEnd('\').ToLowerInvariant()
                     $dirCats = if ($validCatsByDir.ContainsKey($dKey)) { @($validCatsByDir[$dKey]) } else { @() }
                     $infText = try { [System.IO.File]::ReadAllText($inf.FullName) } catch { '' }
-                    $catMatches = [regex]::Matches($infText, '(?im)^\s*CatalogFile(?:\.NTamd64(?:\.[^\s=]+)?|\.NTx86(?:\.[^\s=]+)?|\.NTarm64(?:\.[^\s=]+)?|\.NT)?\s*=\s*"?([^"\r\n;]+)"?')
+                    $catMatches = [regex]::Matches($infText, '^\s*CatalogFile(?:\.NTamd64(?:\.[^\s=]+)?|\.NTx86(?:\.[^\s=]+)?|\.NTarm64(?:\.[^\s=]+)?|\.NT)?\s*=\s*"?([^"\r\n;]+)"?', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Multiline -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                     $infCovered = $false
                     if ($catMatches.Count -gt 0) {
                         $dirPrefix = [System.IO.Path]::GetFullPath($inf.DirectoryName).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
@@ -257,7 +257,7 @@ function global:driverguncelle {
                                             $ckNorm = ([string]$ckItem).Replace('/', '\').TrimStart('\')
                                             $catNormMap[$ckNorm] = [string]$catRes.CatalogItems[$ckItem]
                                         }
-                                        $codeExtRx = [regex]::new('\.(sys|dll|exe|drv|ocx|cpl|scr|cat|msi|ps1|bat|cmd|vbs)$', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
+                                        $codeExtRx = [regex]::new('\.(sys|dll|exe|drv|ocx|cpl|scr|cat|msi|inf|ps1|psm1|psd1|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|msc|reg|sct|wsc)$', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                                         foreach ($pkItem in $catRes.PathItems.Keys) {
                                             $pkNorm = ([string]$pkItem).Replace('/', '\').TrimStart('\')
                                             if ($catNormMap.ContainsKey($pkNorm)) {
@@ -272,8 +272,11 @@ function global:driverguncelle {
                                         }
                                     }
                                     if ($catRes.Status -ne 'Valid') {
-                                        $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
-                                        $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                        $dirLen = [System.IO.Path]::GetFullPath($inf.DirectoryName).TrimEnd('\', '/').Length + 1
+                                        $infFull = [System.IO.Path]::GetFullPath($inf.FullName)
+                                        $infRel = if ($infFull.Length -gt $dirLen) { $infFull.Substring($dirLen).Replace('/', '\') } else { $inf.Name }
+                                        $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals(([string]$_).Replace('/', '\').TrimStart('\'), $infRel, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                        $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals(([string]$_).Replace('/', '\').TrimStart('\'), $infRel, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
                                         if ($hasMismatch -or $hasUncatalogedCode -or -not $ck -or -not $pk -or -not [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
                                             $allCatsOk = $false
                                             break
@@ -301,7 +304,7 @@ function global:driverguncelle {
                                         $ckNorm = ([string]$ckItem).Replace('/', '\').TrimStart('\')
                                         $catNormMap[$ckNorm] = [string]$catRes.CatalogItems[$ckItem]
                                     }
-                                    $codeExtRx = [regex]::new('\.(sys|dll|exe|drv|ocx|cpl|scr|cat|msi|ps1|bat|cmd|vbs)$', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
+                                    $codeExtRx = [regex]::new('\.(sys|dll|exe|drv|ocx|cpl|scr|cat|msi|inf|ps1|psm1|psd1|bat|cmd|vbs|vbe|js|jse|wsf|wsh|hta|msc|reg|sct|wsc)$', ([System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant))
                                     foreach ($pkItem in $catRes.PathItems.Keys) {
                                         $pkNorm = ([string]$pkItem).Replace('/', '\').TrimStart('\')
                                         if ($catNormMap.ContainsKey($pkNorm)) {
@@ -315,8 +318,10 @@ function global:driverguncelle {
                                         }
                                     }
                                 }
-                                $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
-                                $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals([IO.Path]::GetFileName([string]$_), $inf.Name, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                $infDirPrefix = $inf.DirectoryName.TrimEnd('\') + '\'
+                                $infRel = if ($inf.FullName.StartsWith($infDirPrefix, [StringComparison]::OrdinalIgnoreCase)) { $inf.FullName.Substring($infDirPrefix.Length).Replace('/', '\') } else { $inf.Name }
+                                $ck = if ($catRes.CatalogItems) { @($catRes.CatalogItems.Keys | Where-Object { [string]::Equals(([string]$_).Replace('/', '\').TrimStart('\'), $infRel, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
+                                $pk = if ($catRes.PathItems) { @($catRes.PathItems.Keys | Where-Object { [string]::Equals(([string]$_).Replace('/', '\').TrimStart('\'), $infRel, [StringComparison]::OrdinalIgnoreCase) }) | Select-Object -First 1 } else { $null }
                                 if (-not $hasMismatch -and -not $hasUncatalogedCode -and $ck -and $pk -and [string]::Equals([string]$catRes.CatalogItems[$ck], [string]$catRes.PathItems[$pk], [StringComparison]::OrdinalIgnoreCase)) {
                                     $infCovered = $true
                                     break
@@ -616,7 +621,14 @@ function global:otokapat {
         $dakika = [math]::Max(1, [int][math]::Round($fark.TotalMinutes))
     }
     elseif ($sureStrClean -match "^(\d+)\s*(?:saat|sa|s|h)\s*(\d+)\s*(?:dakika|dak|dk|d|m|min)?$") {
-        $dakika = ([int]$Matches[1] * 60) + [int]$Matches[2]
+        $hrs = 0.0; $mins = 0.0
+        if (-not [double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$hrs) -or
+            -not [double]::TryParse($Matches[2], [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mins) -or
+            ($hrs * 60 + $mins) -gt 5256000) {
+            $dakika = 5256001
+        } else {
+            $dakika = [int][math]::Round(($hrs * 60) + $mins)
+        }
     }
     elseif ($sureStrClean -match "^([\d\.,]+)\s*(?:saat|sa|s|h|hour|hours)$") {
         $saatSayi = 0.0
@@ -630,10 +642,15 @@ function global:otokapat {
             Write-Host "  [!] Sure formati anlasilamadi: $sureStr (Orn: 45, 45m, 2 saat, 01:30)" -ForegroundColor Red
             return $false
         }
-        $dakika = [int][math]::Round($saatSayi * 60)
+        $dakika = if ([double]::IsNaN($saatSayi) -or [double]::IsInfinity($saatSayi) -or ($saatSayi * 60) -gt 5256000) { 5256001 } else { [int][math]::Round($saatSayi * 60) }
     }
     elseif ($sureStrClean -match "^(\d+)\s*(?:dakika|dak|dk|d|m|min)?$") {
-        $dakika = [int]$Matches[1]
+        $mVal = 0.0
+        if (-not [double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mVal) -or $mVal -gt 5256000) {
+            $dakika = 5256001
+        } else {
+            $dakika = [int]$mVal
+        }
     }
     else {
         if ($Json) {
@@ -910,7 +927,7 @@ function global:temizle {
         $pfRemoved = 0
         foreach ($pf in $pfItems) {
             try {
-                Remove-Item -LiteralPath $pf.FullName -Force -ErrorAction Stop
+                Remove-Item -LiteralPath $pf.FullName -Recurse -Force -ErrorAction Stop
                 $pfRemoved++
             } catch {
                 $pfFailed++
@@ -1345,7 +1362,7 @@ function global:yukselt {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($parts -join ' ')))
     $shell = try { (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $null }
     if ([string]::IsNullOrWhiteSpace($shell) -or [System.IO.Path]::GetFileName($shell) -notin @('pwsh.exe', 'powershell.exe')) {
-        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $shell = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' }
     }
 
     try {
@@ -1444,11 +1461,15 @@ function global:sistem-saglik {
     } catch { $null = $_ }
 
     $trimText = 'Bilinmiyor'
+    $hadFsExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+    $prevFsExit = if ($hadFsExit) { $global:LASTEXITCODE } else { $null }
     try {
         $fsutilExe = Join-Path $env:SystemRoot 'System32\fsutil.exe'
         $fs = (& $fsutilExe behavior query DisableDeleteNotify 2>$null | Select-Object -First 1)
         if ($fs) { $trimText = $fs.Trim() }
-    } catch { $null = $_ }
+    } catch { $null = $_ } finally {
+        if ($hadFsExit) { $global:LASTEXITCODE = $prevFsExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore }
+    }
 
     $sysDriveLetter = if ($env:SystemDrive) { $env:SystemDrive.TrimEnd(':', '\') } else { 'C' }
     $sysDrive = Get-PSDrive -Name $sysDriveLetter -ErrorAction SilentlyContinue

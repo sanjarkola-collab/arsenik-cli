@@ -130,7 +130,10 @@ function global:Invoke-ArsenikDotQuery {
     try {
         $connTask = $tcp.ConnectAsync($ServerHost, 853)
         if (-not $connTask.Wait($TimeoutMs)) {
-            $null = $connTask.ContinueWith([Action[System.Threading.Tasks.Task]]{ param($t) $null = $t.Exception }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted)
+            if (-not ('ArsenikTaskFaultObserver' -as [type])) {
+                Add-Type -TypeDefinition 'using System.Threading.Tasks; public static class ArsenikTaskFaultObserver { public static void Observe(Task task) { if (task != null) { task.ContinueWith(delegate(Task t) { var ignored = t.Exception; if (ignored != null) { } }, TaskContinuationOptions.OnlyOnFaulted); } } }' -ErrorAction SilentlyContinue
+            }
+            if ('ArsenikTaskFaultObserver' -as [type]) { [ArsenikTaskFaultObserver]::Observe($connTask) }
             throw "DoT baglanti zaman asimi ($ServerHost`:853)"
         }
         $tcp.ReceiveTimeout = $TimeoutMs
@@ -143,7 +146,10 @@ function global:Invoke-ArsenikDotQuery {
             }
             $authTask = $ssl.AuthenticateAsClientAsync($ServerHost, $null, $sslProto, $false)
             if (-not $authTask.Wait($TimeoutMs)) {
-                $null = $authTask.ContinueWith([Action[System.Threading.Tasks.Task]]{ param($t) $null = $t.Exception }, [System.Threading.Tasks.TaskContinuationOptions]::OnlyOnFaulted)
+                if (-not ('ArsenikTaskFaultObserver' -as [type])) {
+                    Add-Type -TypeDefinition 'using System.Threading.Tasks; public static class ArsenikTaskFaultObserver { public static void Observe(Task task) { if (task != null) { task.ContinueWith(delegate(Task t) { var ignored = t.Exception; if (ignored != null) { } }, TaskContinuationOptions.OnlyOnFaulted); } } }' -ErrorAction SilentlyContinue
+                }
+                if ('ArsenikTaskFaultObserver' -as [type]) { [ArsenikTaskFaultObserver]::Observe($authTask) }
                 throw "DoT TLS el sikisma zaman asimi ($ServerHost`:853)"
             }
             $pkt = [byte[]]::new(2 + $WireQuery.Length)
@@ -447,7 +453,10 @@ function global:dnsleak {
     if ($null -eq $nextDnsInfo -or $null -eq (& $getProp $nextDnsInfo 'status' $null)) {
         try {
             $resp = Invoke-WebRequest -Uri 'https://test.nextdns.io' -UseBasicParsing -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
-            try { $html = if ($resp) { [string]$resp.Content } else { '' } } finally { if ($resp -is [IDisposable]) { $resp.Dispose() } }
+            try { $html = if ($resp) { [string]$resp.Content } else { '' } } finally {
+                if ($resp -is [IDisposable]) { $resp.Dispose() }
+                elseif ($resp -and $null -ne $resp.PSObject.Properties['BaseResponse'] -and $resp.BaseResponse -is [IDisposable]) { $resp.BaseResponse.Dispose() }
+            }
             $xhrMatch = [regex]::Match($html, 'https://([a-z0-9]+\.test\.nextdns\.io)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant)
             if ($xhrMatch.Success) {
                 $nextDnsInfo = Invoke-RestMethod -Uri $xhrMatch.Groups[0].Value -Headers @{ 'Accept' = 'application/json' } -TimeoutSec ([math]::Min($TimeoutSec, 4)) -ErrorAction Stop
@@ -455,12 +464,17 @@ function global:dnsleak {
         } catch { $nextDnsInfo = $null }
     }
     if (($null -eq $nextDnsInfo -or $null -eq (& $getProp $nextDnsInfo 'status' $null)) -and (Get-Command 'curl.exe' -ErrorAction SilentlyContinue)) {
+        $hadCurlExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+        $prevCurlExit = if ($hadCurlExit) { $global:LASTEXITCODE } else { $null }
         try {
+            $global:LASTEXITCODE = 0
             $curlRaw = & curl.exe -sL -m $TimeoutSec -H 'Accept: application/json' 'https://test.nextdns.io' 2>$null
             if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($curlRaw | Out-String))) {
                 $nextDnsInfo = ($curlRaw | Out-String) | ConvertFrom-Json -ErrorAction Stop
             }
-        } catch { $nextDnsInfo = $null }
+        } catch { $nextDnsInfo = $null } finally {
+            if ($hadCurlExit) { $global:LASTEXITCODE = $prevCurlExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore }
+        }
     }
 
     $ndStatus   = [string](& $getProp $nextDnsInfo 'status' '')
@@ -586,7 +600,7 @@ function global:dnsleak {
         # EKLEME. Oyle bir kosul listedeki HER cozumleyiciyi -- gercek bir ISS
         # recursor'unu bile -- NextDNS sayar. Siniflandirma YALNIZCA bu girdinin
         # kendi IP'sine / PTR'sine bakmalidir.
-        if ($ptr -like '*nextdns*' -or $ip -in @('45.90.28.0', '45.90.30.0', '45.11.106.155') -or $ip.StartsWith('2a07:a8c0:', [StringComparison]::OrdinalIgnoreCase) -or $ip.StartsWith('2a07:a8c1:', [StringComparison]::OrdinalIgnoreCase)) {
+        if ($ptr -like '*nextdns*' -or $ip -in @('45.90.28.0', '45.90.30.0', '45.11.106.155') -or $ip -like '185.40.106.*' -or $ip -like '45.136.155.*' -or $ip.StartsWith('2a07:a8c0:', [StringComparison]::OrdinalIgnoreCase) -or $ip.StartsWith('2a07:a8c1:', [StringComparison]::OrdinalIgnoreCase)) {
             $provider = 'NextDNS Anycast Resolver'
             $statusColor = [ConsoleColor]::Green
             $classification = 'PublicTrusted'
@@ -611,7 +625,7 @@ function global:dnsleak {
             $statusColor = [ConsoleColor]::Green
             $classification = 'PublicTrusted'
             $knownSecureCount++
-        } elseif ([regex]::IsMatch([string]$ptr, 'ttnet|turktelekom|superonline|vodafone|turknet|sol\.net|kablonet', 'IgnoreCase, CultureInvariant')) {
+        } elseif ([regex]::IsMatch([string]$ptr, 'ttnet|turktelekom|superonline|vodafone|turknet|turkcell|turksat|millenicom|netspeed|sol\.net|kablonet', 'IgnoreCase, CultureInvariant')) {
             $provider = 'YEREL ISS COZUMLEYICISI (SIZINTI)'
             $statusColor = [ConsoleColor]::Red
             $classification = 'IspLeak'
@@ -761,11 +775,19 @@ function global:nextdns-durum {
     $cliCmd = Get-Command -Name 'nextdns' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $cliStatus = 'Kurulu degil'
     if ($cliCmd) {
+        $hadNdExit = Test-Path -LiteralPath 'Variable:\global:LASTEXITCODE'
+        $prevNdExit = if ($hadNdExit) { $global:LASTEXITCODE } else { $null }
+        $hadNativeNd = Test-Path -LiteralPath 'Variable:PSNativeCommandUseErrorActionPreference'
+        $prevNativeNd = if ($hadNativeNd) { $PSNativeCommandUseErrorActionPreference } else { $null }
         try {
             $PSNativeCommandUseErrorActionPreference = $false
+            $global:LASTEXITCODE = 0
             $rawCli = (& $cliCmd.Source status 2>&1 | Out-String).Trim()
             $cliStatus = if ($rawCli) { $rawCli } else { 'kurulu' }
-        } catch { $cliStatus = 'durum okunamadi' }
+        } catch { $cliStatus = 'durum okunamadi' } finally {
+            if ($hadNativeNd) { $PSNativeCommandUseErrorActionPreference = $prevNativeNd } else { Remove-Variable -Name 'PSNativeCommandUseErrorActionPreference' -ErrorAction Ignore }
+            if ($hadNdExit) { $global:LASTEXITCODE = $prevNdExit } else { Remove-Variable -Name LASTEXITCODE -Scope Global -ErrorAction Ignore }
+        }
     }
 
     $dohList = @()

@@ -425,10 +425,11 @@ function global:Get-ArsenikSpeedComparison {
 
     $dlSeries = [System.Collections.Generic.List[double]]::new()
     foreach ($pe in $entries) {
-        $v = & $getP $pe 'DownloadMbps'
-        if ($null -ne $v) { $dlSeries.Add([double]$v) }
+        $v = & $tryParseCmp (& $getP $pe 'DownloadMbps')
+        if ($null -ne $v) { $dlSeries.Add($v) }
     }
-    if ($null -ne $cDl) { $dlSeries.Add([double]$cDl) }
+    $cDlParsed = & $tryParseCmp $cDl
+    if ($null -ne $cDlParsed) { $dlSeries.Add($cDlParsed) }
     $spark = ''
     if ($dlSeries.Count -gt 1 -and (Get-Command -Name 'Format-ArsenikSparkline' -CommandType Function -ErrorAction SilentlyContinue)) {
         $spark = Format-ArsenikSparkline -Values $dlSeries.ToArray()
@@ -521,6 +522,10 @@ function global:Export-ArsenikSpeedReport {
     $csvCell = {
         param($Val)
         $s = if ($null -eq $Val) { '' } else { [string]$Val }
+        $isNumeric = ($Val -is [int] -or $Val -is [int64] -or $Val -is [double] -or $Val -is [float] -or $Val -is [decimal])
+        if (-not $isNumeric -and $s.Length -gt 0 -and $s[0] -in @('=', '+', '-', '@', "`t", "`r")) {
+            $s = "'" + $s
+        }
         if ($s -match '[,"\r\n]') {
             return '"' + $s.Replace('"', '""') + '"'
         }

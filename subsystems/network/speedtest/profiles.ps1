@@ -619,7 +619,7 @@ function global:hiz-capraz {
         $currUl   = if ($ooklaResult -and $ooklaResult.UploadMbps) { [double]$ooklaResult.UploadMbps } elseif ($cfResult -and $cfResult.UploadMbps) { [double]$cfResult.UploadMbps } elseif ($libreResult -and $libreResult.UploadMbps) { [double]$libreResult.UploadMbps } else { $null }
         $cf1111 = if ($pingResult -and $pingResult.Targets) { ($pingResult.Targets | Where-Object { $_.Address -eq '1.1.1.1' -and $_.Replies -gt 0 } | Select-Object -First 1) } else { $null }
         $currPing = if ($ooklaResult -and $null -ne $ooklaResult.PingMs) { [double]$ooklaResult.PingMs } elseif ($cfResult -and $null -ne $cfResult.PingMs) { [double]$cfResult.PingMs } elseif ($libreResult -and $null -ne $libreResult.PingMs) { [double]$libreResult.PingMs } elseif ($cf1111) { [double]$cf1111.AvgMs } else { $null }
-        $currJit  = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult) { [double]$ooklaResult.JitterMs } else { $null }
+        $currJit  = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult -and $null -ne $ooklaResult.PSObject.Properties['JitterMs'] -and $null -ne $ooklaResult.JitterMs) { [double]$ooklaResult.JitterMs } else { $null }
         $wfOfficialGrade = & $getHistProp $waveformResult 'OfficialGrade'
         $wfGrade         = & $getHistProp $waveformResult 'Grade'
         $okOfficialGrade = & $getHistProp $ooklaResult 'OfficialWaveformGrade'
@@ -770,8 +770,10 @@ function global:hiz-capraz {
         $okDispGrade = if ($okOfficialGradeVal) { $okOfficialGradeVal } else { $okGradeVal }
         if ($ooklaResult -and $okDispGrade) {
             $okStrictNote = if ($okGradeVal -and $okGradeVal -ne $okDispGrade) { " | Siki esik: $okGradeVal" } else { '' }
-            $okQueueNote = if ((($ooklaResult.DeltaDown -ge 1000) -or ($ooklaResult.DeltaUp -ge 1000)) -and $waveformResult -and ($null -ne $waveformResult.DeltaDown -and $waveformResult.DeltaDown -lt 200) -and ($null -ne $waveformResult.DeltaUp -and $waveformResult.DeltaUp -lt 200)) { ' (Coklu-akis TCP kuyruk doyumu)' } else { '' }
-            Write-ArsenikKV -Key 'Bufferbloat (Ookla)' -KeyWidth 20 -Value ("[ {0} ] - Indirme: +{1} ms, Yukleme: +{2} ms{3}{4}" -f $okDispGrade, $ooklaResult.DeltaDown, $ooklaResult.DeltaUp, $okStrictNote, $okQueueNote) -ValueColor 'Amber'
+            $okDeltaDown = if ($null -ne $ooklaResult.PSObject.Properties['DeltaDown']) { $ooklaResult.DeltaDown } else { $null }
+            $okDeltaUp   = if ($null -ne $ooklaResult.PSObject.Properties['DeltaUp']) { $ooklaResult.DeltaUp } else { $null }
+            $okQueueNote = if ((($null -ne $okDeltaDown -and $okDeltaDown -ge 1000) -or ($null -ne $okDeltaUp -and $okDeltaUp -ge 1000)) -and $waveformResult -and ($null -ne $waveformResult.DeltaDown -and $waveformResult.DeltaDown -lt 200) -and ($null -ne $waveformResult.DeltaUp -and $waveformResult.DeltaUp -lt 200)) { ' (Coklu-akis TCP kuyruk doyumu)' } else { '' }
+            Write-ArsenikKV -Key 'Bufferbloat (Ookla)' -KeyWidth 20 -Value ("[ {0} ] - Indirme: +{1} ms, Yukleme: +{2} ms{3}{4}" -f $okDispGrade, $okDeltaDown, $okDeltaUp, $okStrictNote, $okQueueNote) -ValueColor 'Amber'
         }
         if ($netCtx -and $netCtx.Medium -eq 'Wi-Fi' -and (($pingResult -and $pingResult.GatewayJitterMs -gt 3) -or ($wfDispGrade -in @('C','D','F')))) {
             Write-ArsenikKV -Key 'Wi-Fi Uyarisi' -KeyWidth 20 -Value 'Kablosuz ag (Wi-Fi) airtime kuyrugu gecikmeyi artiriyor; kablo onerilir.' -ValueColor 'Amber'
@@ -801,7 +803,7 @@ function global:hiz-capraz {
         $gameRate = if ($gamePingVal -lt 35 -and $gradeScore -ge 2) { @('MUKEMMEL','OK') } elseif ($gamePingVal -lt 60 -and $gradeScore -ge 1) { @('IYI','Info') } elseif ($gamePingVal -lt 95) { @('ORTA','Warn') } else { @('ZAYIF','Err') }
         $streamVal = if ($fastResult -and $fastResult.DownloadMbps) { [double]$fastResult.DownloadMbps } elseif ($consensusDl) { [double]$consensusDl } else { 0.0 }
         $streamRate = if ($streamVal -ge 100) { @('MUKEMMEL','OK') } elseif ($streamVal -ge 35) { @('IYI','Info') } elseif ($streamVal -ge 15) { @('ORTA','Warn') } else { @('ZAYIF','Err') }
-        $baseJit = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult) { [double]$ooklaResult.JitterMs } else { 5.0 }
+        $baseJit = if ($cfResult -and $null -ne $cfResult.JitterMs) { [double]$cfResult.JitterMs } elseif ($ooklaResult -and $null -ne $ooklaResult.PSObject.Properties['JitterMs'] -and $null -ne $ooklaResult.JitterMs) { [double]$ooklaResult.JitterMs } else { 5.0 }
         $meetRate = if ($gradeScore -ge 2 -and $baseJit -le 5) { @('MUKEMMEL','OK') } elseif ($gradeScore -ge 1 -and $baseJit -le 15) { @('IYI','Info') } elseif ($baseJit -le 30) { @('ORTA','Warn') } else { @('ZAYIF','Err') }
         $ulVal = if ($null -ne $consensusUl) { [double]$consensusUl } else { 0.0 }
         $broadRate = if ($ulVal -ge 30 -and $gradeScore -ge 2) { @('MUKEMMEL','OK') } elseif ($ulVal -ge 15 -and $gradeScore -ge 1) { @('IYI','Info') } elseif ($ulVal -ge 6) { @('ORTA','Warn') } else { @('ZAYIF','Err') }

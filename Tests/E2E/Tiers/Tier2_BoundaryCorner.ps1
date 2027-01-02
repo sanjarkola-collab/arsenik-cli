@@ -528,6 +528,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
                 $rxReplace = [regex]'-replace\s+[''"][^''"]*\[[^\]]*(?:A-Z|a-z)[^\]]*\][^''"]*[''"]'
                 $rxCase = [regex]'\.To(?:Lower|Upper)\s*\(\s*\)'
                 $rxValPat = [regex]'ValidatePattern\s*\(\s*[''"](?!\(\?-i\))[^''"]*(?:A-Z|a-z)[^''"]*[''"]'
+                $rxInlineCi = [regex]'\[regex\]::(?:Is)?Match(?:es)?\([^,]+,\s*[''"]\(\?[imsx]*i[imsx]*\)'
                 $offenders = @()
                 foreach ($f in $roots) {
                     if (-not [System.IO.File]::Exists($f)) { continue }
@@ -542,7 +543,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
                             continue
                         }
                         if ($trim -match '^#') { continue }
-                        if ($rxMatch.IsMatch($line) -or $rxReplace.IsMatch($line) -or $rxCase.IsMatch($line) -or $rxValPat.IsMatch($line)) {
+                        if ($rxMatch.IsMatch($line) -or $rxReplace.IsMatch($line) -or $rxCase.IsMatch($line) -or $rxValPat.IsMatch($line) -or ($rxInlineCi.IsMatch($line) -and $line -notmatch 'CultureInvariant')) {
                             $offenders += ("{0}:{1}" -f (Split-Path -Leaf $f), ($i + 1))
                         }
                     }
@@ -593,7 +594,7 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
             function global:Get-Process {
                 param($Id)
                 $procs = @(
-                    [pscustomobject]@{ Id = 4321; ProcessName = 'node';   Path = 'C:\Tools\node.exe' }
+                    [pscustomobject]@{ Id = 4321; ProcessName = 'node';   Path = 'C:\Tools\node.exe'; SessionId = 1 }
                     [pscustomobject]@{ Id = 5432; ProcessName = 'python'; Path = 'C:\Tools\python.exe' }
                 )
                 if ($null -ne $Id) { return @($procs | Where-Object { $_.Id -eq $Id }) }
@@ -983,10 +984,16 @@ Describe 'Tier 2: R1 & R4 Boundary and Regression Cases' -Tier 2 {
                 Remove-Item Env:W4_GITLAB_VAR -ErrorAction Ignore
             }
 
-            # 6. git-ozet outside a repo preserves caller $LASTEXITCODE
+            # 6. git-ozet outside a repo preserves caller $LASTEXITCODE (Push-Location; git-ozet has no -Path param)
             $global:LASTEXITCODE = 42
-            $null = git-ozet -Path $tmpDir -Json
-            $gitExitOk = ($global:LASTEXITCODE -eq 42)
+            $gitErr = $null
+            Push-Location -LiteralPath $tmpDir
+            try {
+                $null = git-ozet -Json 2>&1 -ErrorVariable gitErr
+            } finally {
+                Pop-Location
+            }
+            $gitExitOk = ($global:LASTEXITCODE -eq 42 -and @($gitErr).Count -eq 0)
 
             # 7. dosya-hash handles Hidden files
             $hidFile = Join-Path $tmpDir 'hidden.bin'
@@ -1352,5 +1359,65 @@ CatalogFile=test.cat
         }
         Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
         Assert-Match -Actual $result.StdOut -Pattern 'W8_ALL_OK:True'
+    }
+
+    It 'T2.44: Wave 9 regressions (TaskFaultObserver, killport SessionId StrictMode, history malformed cmp, CSV formula guard, CatalogFile CultureInvariant, reload-profile fallback, ci/release parity)' {
+        $curEngine = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
+        $result = Invoke-InCleanShell -Engine $curEngine -TimeoutMs 25000 -ScriptBlock {
+            Set-StrictMode -Version Latest
+            $root = $env:ARSENIK_TEST_ROOT
+
+            # 1. No PowerShell scriptblocks passed to Task.ContinueWith in dns.ps1 or engines.ps1
+            $dnsTxt = [IO.File]::ReadAllText((Join-Path $root 'subsystems\network\dns.ps1'), [Text.Encoding]::UTF8)
+            $engTxt = [IO.File]::ReadAllText((Join-Path $root 'subsystems\network\speedtest\engines.ps1'), [Text.Encoding]::UTF8)
+            $cwOk = ($dnsTxt -notmatch 'ContinueWith\(\[Action' -and $engTxt -notmatch 'ContinueWith\(\{' -and $dnsTxt -match 'ArsenikTaskFaultObserver' -and $engTxt -match 'ArsenikTaskFaultObserver')
+
+            # 2. killport handles process objects missing SessionId under StrictMode
+            . (Join-Path $root 'subsystems\network\diagnostics.ps1')
+            function global:Get-NetTCPConnection { param($LocalPort, $State) $null = $State; @([pscustomobject]@{ LocalPort = $LocalPort; OwningProcess = 7777; State = 'Listen' }) }
+            function global:Get-Process { param($Id) @([pscustomobject]@{ Id = $Id; ProcessName = 'fakeproc' }) }
+            $kpStopped = 0
+            function global:Stop-Process { param($Id, [switch]$Force) $null = $Id, $Force; $script:kpStopped++ }
+            killport -Port 9999 -Confirm:$false
+            $kpOk = ($script:kpStopped -eq 1)
+
+            # 3. Get-ArsenikSpeedComparison tolerates malformed DownloadMbps and CSV neutralizes formula prefix
+            . (Join-Path $root 'subsystems\network\speedtest\history.ps1')
+            $entries = @([pscustomobject]@{ Timestamp = '2026-01-01T00:00:00Z'; Mode = 'Full'; DownloadMbps = 'bad'; UploadMbps = 10; PingMs = 20; Grade = 'A' })
+            $curr = [pscustomobject]@{ DownloadMbps = 50; UploadMbps = 15; PingMs = 15; Grade = 'A+' }
+            $cmp = Get-ArsenikSpeedComparison -Current $curr -PreviousEntries $entries
+            $cmpOk = ($null -ne $cmp -and $cmp.HasPrevious -eq $true)
+            $csvTmp = Join-Path ([IO.Path]::GetTempPath()) ('arsenik_w9_' + [guid]::NewGuid().ToString('N') + '.csv')
+            $csvOk = $false
+            try {
+                Export-ArsenikSpeedReport -Report ([pscustomobject]@{ SpeedProfile = '=SUM(1,1)'; ConsensusDl = 50 }) -Path $csvTmp -Format Csv | Out-Null
+                $csvTxt = [IO.File]::ReadAllText($csvTmp, [Text.Encoding]::UTF8)
+                $csvOk = ($csvTxt -match "'=SUM")
+            } finally {
+                Remove-Item -LiteralPath $csvTmp -Force -ErrorAction SilentlyContinue
+            }
+
+            # 4. health.ps1 uses CultureInvariant for CatalogFile and exact relative-path matching
+            $hlthTxt = [IO.File]::ReadAllText((Join-Path $root 'subsystems\system\health.ps1'), [Text.Encoding]::UTF8)
+            $catOk = ($hlthTxt -match 'CatalogFile.*CultureInvariant' -and $hlthTxt -match 'inf\|ps1\|psm1\|psd1' -and $hlthTxt -match '\$infRel = if')
+
+            # 5. release.yml runs Test Installer and Dual-Engine Profile Load before Adversarial_M1
+            $relTxt = [IO.File]::ReadAllText((Join-Path $root '.github\workflows\release.yml'), [Text.Encoding]::UTF8)
+            $relIdx = $relTxt.IndexOf('Test Installer and Dual-Engine Profile Load')
+            $advIdx = $relTxt.IndexOf('Run Adversarial Verification Suite')
+            $relOk = ($relIdx -gt -1 -and $advIdx -gt $relIdx)
+
+            # 6. reload-profile resolves fallback when $PROFILE is empty
+            $profTxt = [IO.File]::ReadAllText((Join-Path $root 'Microsoft.PowerShell_profile.ps1'), [Text.Encoding]::UTF8)
+            $rlOk = ($profTxt -match '\$reloadTarget = if' -and $profTxt -match 'reload-profile: Yuklenecek profil dosyasi bulunamadi')
+
+            # 7. Benchmark_M1_ColdStartup uses EncodedCommand and checks InProc sample count
+            $bmTxt = [IO.File]::ReadAllText((Join-Path $root 'Tests\Benchmark_M1_ColdStartup.ps1'), [Text.Encoding]::UTF8)
+            $bmOk = ($bmTxt -match '-EncodedCommand' -and $bmTxt -match '\$InProc\.Count -eq \$Iterations')
+
+            Write-Output ("W9_ALL_OK:{0}|cw={1}|kp={2}|cmp={3}|csv={4}|cat={5}|rel={6}|rl={7}|bm={8}" -f ($cwOk -and $kpOk -and $cmpOk -and $csvOk -and $catOk -and $relOk -and $rlOk -and $bmOk), $cwOk, $kpOk, $cmpOk, $csvOk, $catOk, $relOk, $rlOk, $bmOk)
+        }
+        Assert-Equal -Actual $result.ExitCode -Expected 0 -Message $result.StdErr
+        Assert-Match -Actual $result.StdOut -Pattern 'W9_ALL_OK:True'
     }
 }

@@ -123,11 +123,11 @@ function global:killport {
         [switch]$AllStates,
         [switch]$Force
     )
-    $conns = if ($AllStates) {
-        @(Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue)
+    $conns = @(if ($AllStates) {
+        Get-NetTCPConnection -LocalPort $Port -ErrorAction SilentlyContinue
     } else {
-        @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
-    }
+        Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    })
     if ($conns.Count -eq 0) {
         Write-Host "  Port $Port uzerinde dinleyen aktif surec bulunamadi." -ForegroundColor Green
         return
@@ -146,7 +146,7 @@ function global:killport {
         if (-not $PSCmdlet.ShouldProcess("PID $procId ($procName) / Port $Port", 'Stop-Process')) {
             continue
         }
-        if (-not $Force -and $null -ne $procObj -and $procObj.SessionId -eq 0 -and -not $PSCmdlet.ShouldContinue("PID $procId ($procName) Session 0 icinde calisan bir sistem/servis surecidir. Sonlandirmak isteniyor mu?", 'Kritik Sistem Sureci Uyarisi')) {
+        if (-not $Force -and $null -ne $procObj -and $null -ne $procObj.PSObject.Properties['SessionId'] -and $procObj.SessionId -eq 0 -and -not $PSCmdlet.ShouldContinue("PID $procId ($procName) Session 0 icinde calisan bir sistem/servis surecidir. Sonlandirmak isteniyor mu?", 'Kritik Sistem Sureci Uyarisi')) {
             continue
         }
         try {
